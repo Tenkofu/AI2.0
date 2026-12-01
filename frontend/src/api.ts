@@ -22,8 +22,11 @@ import type {
 } from './types'
 import { getInitData } from './telegram'
 
-// Vite подставляет переменные окружения с префиксом VITE_ в import.meta.env
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000'
+// Vite подставляет переменные окружения с префиксом VITE_ в import.meta.env.
+// Пустое значение или отсутствие переменной (прод на Vercel, где .env не
+// деплоится) = относительные пути: запросы уходят на тот же домен, в dev их
+// проксирует Vite, в проде — rewrites из vercel.json на сервис backend.
+const API_URL = import.meta.env.VITE_API_URL ?? ''
 
 // Бесплатный ngrok подмешивает в ответы страницу-предупреждение «Visit Site»,
 // из-за которой fetch получает HTML вместо JSON. Заголовок ниже отключает её

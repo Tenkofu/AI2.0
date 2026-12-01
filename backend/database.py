@@ -11,14 +11,23 @@ database.py — подключение к базе данных.
 поэтому мигратор ниже обязателен — иначе после добавления колонок в models.py
 старый app.db продолжит работать со старой схемой.
 """
+import os
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from config import settings
 from models import Base
 
-# Движок: один на всё приложение.
+# Движок: один на всё приложение. URL — из DATABASE_URL (.env или переменные
+# окружения Vercel). На Vercel файловая система read-only: дефолтный SQLite
+# переезжает в /tmp (эфемерное хранилище инстанса).
+_db_url = settings.DATABASE_URL
+if os.getenv("VERCEL") and _db_url.startswith("sqlite"):
+    _db_url = "sqlite+aiosqlite:////tmp/app.db"
+
 engine = create_async_engine(
-    "sqlite+aiosqlite:///./app.db",
+    _db_url,
     echo=False,  # True — показывать SQL в консоли (удобно для отладки)
 )
 

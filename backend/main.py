@@ -50,9 +50,14 @@ from telegram_bot import create_session_token, send_video_to_user, validate_init
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 
-# Папки для медиафайлов (создаются при старте)
-UPLOAD_DIR = Path("uploads")                # фото пользователей
-UPLOAD_DIR.mkdir(exist_ok=True)
+# Папки для медиафайлов (создаются при старте).
+# На Vercel файловая система read-only, кроме /tmp — там и храним загрузки
+# (переопределяется переменной окружения UPLOAD_DIR).
+UPLOAD_DIR = Path(
+    os.getenv("UPLOAD_DIR")
+    or ("/tmp/uploads" if os.getenv("VERCEL") else "uploads")
+)
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 STATIC_DIR = Path("static")                 # статика: референс-видео шаблонов и т.п.
 REFERENCE_DIR = STATIC_DIR / "references"
 REFERENCE_DIR.mkdir(parents=True, exist_ok=True)
@@ -161,7 +166,7 @@ app.add_middleware(
 )
 
 # Раздаём папку uploads по HTTP (фото доступно по /uploads/<имя файла>)
-app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
+app.mount("/uploads", StaticFiles(directory=str(UPLOAD_DIR)), name="uploads")
 
 # Раздаём папку static по HTTP: референс-видео доступны по прямой ссылке,
 # например /static/references/video_abc123.mp4
