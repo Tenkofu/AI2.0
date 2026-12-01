@@ -1,0 +1,406 @@
+"""
+ai_service.py — интеграция с AI API Kie.ai (https://kie.ai) + бесплатная mock-заглушка.
+
+Как выбирается ключ и режим генерации (приоритет сверху вниз):
+  1) template.api_key == "mock"  -> generate_video_mock(): 5 секунд ожидания,
+     тестовая ссылка, бесплатно;
+  2) template.api_key непустой   -> реальный запрос с этим ключом шаблона;
+  3) template.api_key пустой     -> берётся общий KIE_API_KEY из .env;
+  4) пусто и в шаблоне, и в .env -> AIServiceError
+     "Не задан KIE_API_KEY в настройках сервера (.env)".
+
+Поток Kie.ai Unified Jobs API (https://docs.kie.ai):
+  1. POST https://kieai.redpandaai.co/api/file-stream-upload
+        локальные фото/видео -> прямые ссылки data.downloadUrl;
+  2. POST https://api.kie.ai/api/v1/jobs/createTask
+        {"model": <id>, "input": {...}} -> data.taskId;
+  3. GET  https://api.kie.ai/api/v1/jobs/recordInfo?taskId=<id>
+        опрос каждые 5 секунд -> data.state == success -> resultJson.resultUrls[0].
+
+ВАЖНО: Kie.ai возвращает HTTP 200 даже при ошибках — код лежит в теле ответа
+({"code": 401, "msg": "..."}). Поэтому КАЖДЫЙ ответ проверяем на code == 200
+и при отклонении бросаем AIServiceError с текстом msg — фоновая задача в
+main.py поймает её, вернёт кредиты пользователю и запишет ошибку в админку.
+
+Формат input зависит от модели (см. _build_kie_input):
+  - kling-2.6/image-to-video (дефолт): image_urls + duration/aspect_ratio/sound;
+  - kling-3.0/video с 2-3 фото: именованные элементы kling_elements, промпт
+    ссылается на них через @element_N (дописываем автоматически);
+  - kling-2.6/motion-control: input_urls (фото) + video_urls (референс-видео).
+"""
+import asyncio
+import json
+import logging
+import uuid
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from config import settings
+
+logger = logging.getLogger(__name__)
+
+# Таймауты реальной генерации
+POLL_INTERVAL_SECONDS = 5        # как часто опрашиваем статус
+POLL_TIMEOUT_SECONDS = 6 * 60    # максимум 6 минут на всю генерацию
+
+KIE_API_BASE = "https://api.kie.ai/api/v1"
+KIE_UPLOAD_URL = "https://kieai.redpandaai.co/api/file-stream-upload"
+KIE_UPLOAD_PATH = "images/user-uploads"
+
+# Модель по умолчанию, если в шаблоне не заполнен ID модели
+DEFAULT_MODEL_ID = "kling-2.6/image-to-video"
+# Модели, принимающие 2-3 фото объекта через именованные элементы
+MULTI_ELEMENT_MODELS = ("kling-3.0/video",)
+
+# Общие параметры генерации для моделей Kling (image/video)
+DEFAULT_DURATION = "5"          # 5 секунд
+DEFAULT_ASPECT_RATIO = "9:16"   # вертикальное видео для Telegram Mini App
+
+
+class AIServiceError(Exception):
+    """Любая ошибка обращения к AI API — вызывающий код превращает её в статус 'failed'."""
+
+
+# ---------------------------------------------------------------------------
+# Публичная точка входа (вызывается из фоновой задачи в main.py)
+# ---------------------------------------------------------------------------
+
+async def generate_video(
+    image_paths: list[str],
+    prompt: str,
+    api_key: str | None = None,
+    ai_provider: str = "Kie.ai",
+    reference_video_url: str | None = None,
+    model_id: str | None = None,
+) -> str:
+    """
+    Диспетчер: mock или реальный Kie.ai.
+
+    Args:
+        image_paths:         локальные пути к фото пользователя (1-3 шт.).
+        prompt:              текстовое описание желаемого видео.
+        api_key:             ключ ИИ-провайдера из шаблона (может быть пустым).
+                             "mock" -> тестовый режим; пустой -> общий
+                             KIE_API_KEY из .env (см. приоритет в шапке файла).
+        ai_provider:         название провайдера (для логов и статистики);
+                             если содержит '/', используется как ID модели.
+        reference_video_url: URL/путь референс-видео тренда (нужно моделям
+                             типа kling-2.6/motion-control).
+        model_id:            ID модели Kie.ai, например
+                             "kling-2.6/image-to-video". Пусто -> DEFAULT_MODEL_ID.
+
+    Returns:
+        Прямая ссылка на готовое mp4-видео.
+    """
+    template_key = (api_key or "").strip()
+
+    # 1) "mock" в шаблоне — бесплатный тестовый режим (заглушка)
+    if template_key.lower() == "mock":
+        return await generate_video_mock(image_paths, prompt, reference_video_url)
+
+    # 2) свой непустой ключ шаблона; 3) иначе общий KIE_API_KEY из .env
+    key = template_key or settings.KIE_API_KEY.strip()
+    if not key:
+        raise AIServiceError("Не задан KIE_API_KEY в настройках сервера (.env)")
+
+    # ID модели: сначала явный fal_model_id, иначе ai_provider, если там путь
+    effective_model = model_id or ""
+    if "/" not in effective_model and "/" in (ai_provider or ""):
+        effective_model = ai_provider
+    if not effective_model:
+        effective_model = DEFAULT_MODEL_ID
+    if effective_model.startswith("fal-ai/"):
+        logger.warning(
+            "ID модели '%s' выглядит как ID fal.ai — у Kie.ai свои ID "
+            "(например, %s)", effective_model, DEFAULT_MODEL_ID,
+        )
+
+    return await generate_video_kie(
+        model_id=effective_model,
+        api_key=key,
+        image_paths=image_paths,
+        prompt=prompt,
+        reference_video_url=reference_video_url,
+    )
+
+
+# ---------------------------------------------------------------------------
+# MOCK: бесплатная имитация генерации
+# ---------------------------------------------------------------------------
+
+async def generate_video_mock(
+    image_paths: list[str],
+    prompt: str,
+    reference_video_url: str | None = None,
+) -> str:
+    """Имитирует запрос к AI API: 5 секунд ожидания и тестовая ссылка."""
+    logger.info(
+        "MOCK generate_video: фото=%d шт. %s, reference=%s, prompt=%r",
+        len(image_paths), image_paths, reference_video_url, prompt,
+    )
+
+    await asyncio.sleep(5)  # имитация 1-3 минут реальной генерации (сокращено до 5 с)
+
+    fake_video_url = "https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
+    logger.info("MOCK generate_video: готово -> %s", fake_video_url)
+    return fake_video_url
+
+
+# ---------------------------------------------------------------------------
+# Загрузка локальных файлов в хранилище Kie.ai (File Upload API)
+# ---------------------------------------------------------------------------
+
+def _resolve_media_source(path_or_url: str) -> Path | None:
+    """
+    Превращает источник в локальный путь (или None для внешних ссылок).
+
+    http/https/data-ссылки передаются в Kie.ai как есть — он скачает их сам.
+    Ссылки вида '/static/references/x.mp4' раздаёт наш же бэкенд, поэтому
+    они маппятся на локальный файл относительно рабочей папки backend/.
+    """
+    if path_or_url.startswith(("http://", "https://", "data:")):
+        return None
+    if path_or_url.startswith("/static/"):
+        return Path(path_or_url.lstrip("/"))
+    return Path(path_or_url)
+
+
+async def _upload_file_kie(path_or_url: str, api_key: str) -> str:
+    """
+    Локальный файл -> хранилище Kie.ai -> прямая ссылка data.downloadUrl.
+
+    POST https://kieai.redpandaai.co/api/file-stream-upload
+      Authorization: Bearer <key>, multipart/form-data:
+      file=<бинарник>, uploadPath="images/user-uploads", fileName=<уникальное>.
+    """
+    local_path = _resolve_media_source(path_or_url)
+    if local_path is None:
+        return path_or_url  # внешняя ссылка — Kie.ai скачает сам
+    if not local_path.is_file():
+        raise AIServiceError(f"Файл не найден: {path_or_url}")
+
+    file_name = f"{uuid.uuid4().hex}{local_path.suffix.lower()}"
+    logger.info(
+        "Kie.ai: загрузка %s (%d КБ) -> %s/%s",
+        local_path.name, local_path.stat().st_size // 1024, KIE_UPLOAD_PATH, file_name,
+    )
+
+    async with httpx.AsyncClient(timeout=300) as client:
+        try:
+            with local_path.open("rb") as f:
+                resp = await client.post(
+                    KIE_UPLOAD_URL,
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    data={"uploadPath": KIE_UPLOAD_PATH, "fileName": file_name},
+                    files={"file": (file_name, f)},
+                )
+        except httpx.RequestError as exc:
+            raise AIServiceError(f"Не удалось загрузить файл в Kie.ai: {exc}") from exc
+
+    resp_json = _parse_json(resp, "Kie.ai upload")
+    if resp_json.get("code") != 200 and resp_json.get("success") is not True:
+        raise AIServiceError(
+            f"Kie.ai не принял файл ({resp_json.get('code') or resp.status_code}): "
+            f"{resp_json.get('msg') or str(resp_json)[:300]}"
+        )
+    download_url = (resp_json.get("data") or {}).get("downloadUrl")
+    if not download_url:
+        raise AIServiceError(f"Kie.ai upload: в ответе нет downloadUrl: {str(resp_json)[:300]}")
+    return download_url
+
+
+# ---------------------------------------------------------------------------
+# Формирование input по формату конкретной модели Kie.ai
+# ---------------------------------------------------------------------------
+
+def _build_kie_input(
+    model_id: str,
+    prompt: str,
+    image_urls: list[str],
+    video_url: str | None,
+) -> dict[str, Any]:
+    """
+    Собирает поле input задачи createTask под конкретную модель.
+
+      - kling-2.6/motion-control: input_urls (фото) + video_urls (референс);
+      - kling-3.0/video с 2-3 фото: kling_elements — именованные элементы,
+        на которые промпт ссылается через '@<name>' (недостающие ссылки
+        дописываем в конец промпта, иначе Kie.ai проигнорирует элементы);
+      - остальные (в т.ч. kling-2.6/image-to-video): массив image_urls.
+    """
+    inp: dict[str, Any] = {"prompt": prompt}
+
+    if "motion-control" in model_id:
+        inp["input_urls"] = image_urls
+        if video_url:
+            inp["video_urls"] = [video_url]
+        inp["mode"] = "720p"
+        inp["character_orientation"] = "image"
+        return inp
+
+    if model_id.startswith(MULTI_ELEMENT_MODELS) and len(image_urls) > 1:
+        elements: list[dict[str, Any]] = []
+        missing_refs: list[str] = []
+        for i, url in enumerate(image_urls, start=1):
+            name = f"element_{i}"
+            elements.append({
+                "name": name,
+                "description": "reference",
+                "element_input_urls": [url],
+            })
+            if f"@{name}" not in prompt:
+                missing_refs.append(f"@{name}")
+        inp["kling_elements"] = elements
+        inp["image_urls"] = image_urls  # официальные примеры оставляют image_urls рядом с элементами
+        if missing_refs:
+            inp["prompt"] = f"{prompt} {' '.join(missing_refs)}"
+        inp["duration"] = DEFAULT_DURATION
+        inp["aspect_ratio"] = DEFAULT_ASPECT_RATIO
+        inp["sound"] = False
+        return inp
+
+    inp["image_urls"] = image_urls
+    inp["duration"] = DEFAULT_DURATION
+    inp["aspect_ratio"] = DEFAULT_ASPECT_RATIO
+    inp["sound"] = False
+    return inp
+
+
+# ---------------------------------------------------------------------------
+# РЕАЛЬНАЯ генерация: Kie.ai Unified Jobs API
+# ---------------------------------------------------------------------------
+
+def _parse_json(resp: httpx.Response, what: str) -> dict[str, Any]:
+    """Парсит JSON-тело ответа; HTML/пустой ответ -> понятная AIServiceError."""
+    try:
+        return resp.json()
+    except ValueError as exc:
+        raise AIServiceError(
+            f"{what}: некорректный ответ ({resp.status_code}): {resp.text[:300]}"
+        ) from exc
+
+
+def _extract_video_url(data: dict[str, Any], task_id: str) -> str:
+    """
+    Достаёт ссылку на готовое видео из recordInfo.
+
+    data.resultJson у Kie.ai приходит СТРОКОЙ — парсим json.loads() и берём
+    resultUrls[0] (запасной вариант — videoUrl).
+    """
+    raw = data.get("resultJson")
+    if isinstance(raw, str):
+        try:
+            result = json.loads(raw)
+        except ValueError:
+            result = {}
+    elif isinstance(raw, dict):
+        result = raw
+    else:
+        result = {}
+
+    urls = result.get("resultUrls")
+    video_url = (urls[0] if isinstance(urls, list) and urls else None) or result.get("videoUrl")
+    if not video_url:
+        raise AIServiceError(
+            f"Kie.ai: задача {task_id} завершилась без ссылки на видео: {str(data)[:300]}"
+        )
+    logger.info("Kie.ai: готово -> %s", video_url)
+    return video_url
+
+
+async def generate_video_kie(
+    model_id: str,
+    api_key: str,
+    image_paths: list[str],
+    prompt: str,
+    reference_video_url: str | None = None,
+) -> str:
+    """
+    Полный цикл Kie.ai Unified Jobs API:
+
+      1. File Upload API — локальные файлы -> downloadUrl;
+      2. POST /jobs/createTask  -> data.taskId;
+      3. GET  /jobs/recordInfo?taskId=... — опрос каждые 5 секунд
+         (waiting/queuing/generating -> ждём; success -> resultUrls[0];
+         fail -> ошибка с failMsg).
+
+    Если референс-видео локальное ('/static/...' или путь) — оно тоже
+    загружается в хранилище Kie.ai.
+    """
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+
+    # --- Шаг 0: загрузка локальных файлов (фото + референс параллельно) ----
+    sources = list(image_paths) + ([reference_video_url] if reference_video_url else [])
+    uploaded = await asyncio.gather(*(_upload_file_kie(src, api_key) for src in sources))
+    image_urls = list(uploaded[: len(image_paths)])
+    video_url = uploaded[len(image_paths)] if reference_video_url else None
+
+    payload: dict[str, Any] = {
+        "model": model_id,
+        "input": _build_kie_input(model_id, prompt, image_urls, video_url),
+    }
+
+    async with httpx.AsyncClient(timeout=120) as client:
+        # --- Шаг 1: постановка задачи в очередь -----------------------------
+        try:
+            resp = await client.post(
+                f"{KIE_API_BASE}/jobs/createTask",
+                headers=headers,
+                json=payload,
+            )
+        except httpx.RequestError as exc:
+            raise AIServiceError(f"Не удалось связаться с Kie.ai: {exc}") from exc
+
+        resp_json = _parse_json(resp, "Kie.ai createTask")
+        # КРИТИЧНО: Kie.ai возвращает HTTP 200 даже при ошибке — смотрим код в теле
+        if resp_json.get("code") != 200:
+            raise AIServiceError(
+                f"Kie.ai отклонил запрос ({resp_json.get('code')}): "
+                f"{resp_json.get('msg') or str(resp_json)[:300]}"
+            )
+        task_id = (resp_json.get("data") or {}).get("taskId")
+        if not task_id:
+            raise AIServiceError(f"Kie.ai не вернул taskId: {str(resp_json)[:300]}")
+        logger.info("Kie.ai: задача %s создана (%s)", task_id, model_id)
+
+        # --- Шаг 2: поллинг статуса recordInfo -------------------------------
+        record_url = f"{KIE_API_BASE}/jobs/recordInfo"
+        elapsed = 0.0
+
+        while elapsed < POLL_TIMEOUT_SECONDS:
+            await asyncio.sleep(POLL_INTERVAL_SECONDS)
+            elapsed += POLL_INTERVAL_SECONDS
+
+            try:
+                status_resp = await client.get(
+                    record_url,
+                    params={"taskId": task_id},
+                    headers=headers,
+                )
+            except httpx.RequestError as exc:
+                raise AIServiceError(f"Не удалось получить статус Kie.ai: {exc}") from exc
+
+            status_json = _parse_json(status_resp, "Kie.ai recordInfo")
+            if status_json.get("code") != 200:
+                raise AIServiceError(
+                    f"Kie.ai вернул ошибку статуса ({status_json.get('code')}): "
+                    f"{status_json.get('msg') or str(status_json)[:300]}"
+                )
+            data = status_json.get("data") or {}
+            state = str(data.get("state") or "").lower()
+
+            if state in ("waiting", "queuing", "generating", "processing"):
+                logger.info("Kie.ai: %s (%s c)", state, int(elapsed))
+                continue
+            if state in ("success", "completed"):
+                return _extract_video_url(data, task_id)
+            if state in ("fail", "failed"):
+                err = data.get("failMsg") or status_json.get("msg") or str(data)[:300]
+                raise AIServiceError(f"Kie.ai вернул {state}: {err}")
+            logger.warning("Kie.ai: неизвестный статус %r — продолжаем опрос", state)
+
+        raise AIServiceError(
+            f"Таймаут: Kie.ai не завершил генерацию за {POLL_TIMEOUT_SECONDS // 60} минут"
+        )

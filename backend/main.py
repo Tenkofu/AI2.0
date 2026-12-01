@@ -1,0 +1,768 @@
+"""
+main.py — точка входа: приложение FastAPI и все HTTP-эндпоинты.
+
+Основной сценарий:
+  1. Фронтенд получает галерею:      GET  /api/templates
+  2. Фронтенд отправляет фото:       POST /api/generate
+     -> сервер сразу отвечает {"status": "processing", "task_id": ...}
+  3. Фоновая задача ждёт AI API (1-3 минуты), затем:
+       - списывает 1 генерацию с баланса,
+       - отправляет готовое видео пользователю в Telegram (sendVideo).
+  4. Фронтенд опрашивает статус:     GET  /api/generations/{task_id}
+
+Запуск в разработке:
+    uvicorn main:app --reload --port 8000
+"""
+import logging
+import os
+import shutil
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+import admin as admin_router_module
+import ai_service
+from admin import get_maintenance_mode
+from auth import resolve_user_id
+from config import settings
+from database import SessionLocal, get_db, init_db
+from models import AiLedger, Generation, Template, User
+from schemas import (
+    GenerationHistoryResponse,
+    GenerationResponse,
+    MeResponse,
+    RateRequest,
+    TelegramAuthRequest,
+    TemplateResponse,
+    TokenResponse,
+    UserResponse,
+)
+from telegram_bot import create_session_token, send_video_to_user, validate_init_data, verify_session_token
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger(__name__)
+
+# Папки для медиафайлов (создаются при старте)
+UPLOAD_DIR = Path("uploads")                # фото пользователей
+UPLOAD_DIR.mkdir(exist_ok=True)
+STATIC_DIR = Path("static")                 # статика: референс-видео шаблонов и т.п.
+REFERENCE_DIR = STATIC_DIR / "references"
+REFERENCE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Демо-шаблоны: автоматически заполняют базу при ПЕРВОМ запуске
+# (если таблица templates пуста)
+# ---------------------------------------------------------------------------
+
+DEMO_TEMPLATES = [
+    {
+        "name": "Кинематографичный портрет",
+        "description": "Ваше фото оживает: лёгкое движение камеры, кинематографичный свет.",
+        "fal_model_id": "kling-2.6/image-to-video",
+        "prompt": "Cinematic slow zoom in on the person, soft dramatic lighting, film look",
+        "preview_url": "https://example.com/previews/cinematic.jpg",
+        "source_video_url": "https://example.com/sources/cinematic.mp4",
+    },
+    {
+        "name": "Танец под музыку",
+        "description": "Классический тренд: персонаж на фото начинает танцевать.",
+        "fal_model_id": "kling-2.6/image-to-video",
+        "prompt": "The person starts dancing energetically to upbeat music, smooth motion",
+        "preview_url": "https://example.com/previews/dance.jpg",
+        "source_video_url": "https://example.com/sources/dance.mp4",
+    },
+    {
+        "name": "Драматичный поворот головы",
+        "description": "Персонаж медленно поворачивается к камере, как в рекламе духов.",
+        "fal_model_id": "kling-2.6/image-to-video",
+        "prompt": "The person slowly turns their head toward the camera, elegant slow motion, perfume commercial style",
+        "preview_url": "https://example.com/previews/turn.jpg",
+        "source_video_url": "https://example.com/sources/turn.mp4",
+    },
+]
+
+
+async def cleanup_stuck_generations() -> None:
+    """
+    Выполняется при старте: генерации, застрявшие в pending/processing
+    (обычно после падения или рестарта сервера посреди фоновой задачи),
+    помечаем failed и ВОЗВРАЩАЕМ пользователям списанные кредиты.
+    Оставшиеся временные фото удаляем с диска.
+    """
+    async with SessionLocal() as db:
+        stuck = (
+            await db.execute(
+                select(Generation).where(Generation.status.in_(("pending", "processing")))
+            )
+        ).scalars().all()
+        for g in stuck:
+            if g.price_paid > 0:
+                await db.execute(
+                    update(User)
+                    .where(User.id == g.user_id)
+                    .values(credits=User.credits + g.price_paid)
+                )
+            for p in (g.photo_path or "").split(";"):
+                if p:
+                    try:
+                        Path(p).unlink(missing_ok=True)
+                    except OSError:
+                        logger.warning("Не удалось удалить временный файл %s", p)
+            g.status = "failed"
+            g.error_message = "Прервано перезапуском сервера, кредиты возвращены"
+            g.photo_path = None
+            logger.warning(
+                "Зависшая генерация %s (user_id=%s): помечена failed, возвращено %s кредитов",
+                g.id, g.user_id, g.price_paid,
+            )
+        if stuck:
+            await db.commit()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Выполняется один раз при старте: создаём таблицы, чистим зависшие
+    генерации (с возвратом кредитов) и наполняем галерею."""
+    await init_db()
+    await cleanup_stuck_generations()
+
+    async with SessionLocal() as db:
+        existing = (await db.execute(select(Template))).scalars().first()
+        if existing is None:
+            for tpl in DEMO_TEMPLATES:
+                db.add(Template(**tpl))
+            await db.commit()
+            logger.info("Добавлены демо-шаблоны: %d шт.", len(DEMO_TEMPLATES))
+
+    yield  # <-- пока приложение работает, выполнение "стоит" здесь
+
+
+app = FastAPI(title="AI Video Mini App Backend", version="1.1.0", lifespan=lifespan)
+
+# ---------------------------------------------------------------------------
+# CORS: разрешаем фронтенду (Vite, порт 5173) делать запросы к этому API
+# ---------------------------------------------------------------------------
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Раздаём папку uploads по HTTP (фото доступно по /uploads/<имя файла>)
+app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
+
+# Раздаём папку static по HTTP: референс-видео доступны по прямой ссылке,
+# например /static/references/video_abc123.mp4
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+# Админ-роутер (все эндпоинты /api/admin/... защищены get_current_admin)
+app.include_router(admin_router_module.router)
+
+
+# ---------------------------------------------------------------------------
+# Вспомогательная функция: найти или создать пользователя по telegram_id
+# ---------------------------------------------------------------------------
+
+async def get_or_create_user(
+    db: AsyncSession,
+    telegram_id: int,
+    referrer_id: int | None = None,
+) -> User:
+    """
+    Возвращает пользователя из БД; при первом визите создаёт со стартовым балансом.
+
+    Реферальная система: если пользователь НОВЫЙ и передан referrer_id
+    (из deep link /start ref_<id> или start_param Mini App), то:
+      - ID пригласившего записывается в user.referred_by;
+      - у пригласившего увеличивается referrals_count;
+      - если REFERRAL_BONUS_CREDITS > 0 в .env — оба получают бонус.
+    Проверки: пригласивший существует и не совпадает с новичком.
+    """
+    user = (
+        await db.execute(select(User).where(User.telegram_id == telegram_id))
+    ).scalar_one_or_none()
+
+    if user is None:
+        user = User(telegram_id=telegram_id, credits=settings.STARTING_CREDITS)
+
+        # --- Обработка реферального перехода ---------------------------
+        if referrer_id is not None and referrer_id != telegram_id:
+            referrer = (
+                await db.execute(select(User).where(User.telegram_id == referrer_id))
+            ).scalar_one_or_none()
+            if referrer is not None:
+                user.referred_by = referrer.telegram_id
+                bonus = settings.REFERRAL_BONUS_CREDITS
+                # Атомарные инкременты: параллельные переходы не затрут друг друга
+                if bonus > 0:
+                    await db.execute(
+                        update(User)
+                        .where(User.id == referrer.id)
+                        .values(
+                            referrals_count=User.referrals_count + 1,
+                            credits=User.credits + bonus,
+                        )
+                    )
+                    user.credits += bonus
+                else:
+                    await db.execute(
+                        update(User)
+                        .where(User.id == referrer.id)
+                        .values(referrals_count=User.referrals_count + 1)
+                    )
+                logger.info(
+                    "Реферальный переход: %s пригласил %s (бонус %s кредитов)",
+                    referrer.telegram_id, telegram_id, bonus,
+                )
+            else:
+                logger.warning("Реферер %s не найден — переход без бонуса", referrer_id)
+
+        db.add(user)
+        try:
+            await db.commit()
+        except IntegrityError:
+            # Гонка: параллельный запрос успел создать этого пользователя раньше.
+            # Откатываем транзакцию целиком (вместе с бонусами) и работаем с ним.
+            await db.rollback()
+            user = (
+                await db.execute(select(User).where(User.telegram_id == telegram_id))
+            ).scalar_one()
+        else:
+            await db.refresh(user)
+            logger.info("Новый пользователь: telegram_id=%s", telegram_id)
+
+    return user
+
+
+# ---------------------------------------------------------------------------
+# Авторизация вынесена в auth.py: resolve_user_id проверяет подписанный
+# initData, сессионный токен из POST /api/auth, internal-токен бота,
+# и только в dev-режиме (ALLOW_UNSAFE_AUTH=True) — голый telegram_id.
+# ---------------------------------------------------------------------------
+
+MAX_PHOTO_BYTES = 10 * 1024 * 1024  # 10 МБ на одно фото
+
+
+def _sniff_image_ext(header: bytes) -> str | None:
+    """
+    Определяет формат изображения по МАГИЧЕСКИМ БАЙТАМ.
+
+    Имя файла и декларируемый content_type от клиента не используются —
+    ими управляет отправитель (так, файл x.svg с content_type=image/jpeg
+    мог бы сохраниться и раздаваться как image/svg+xml: XSS в origin бэкенда).
+    """
+    if header.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if header.startswith(b"RIFF") and header[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# POST /api/auth — обмен подписанного initData на сессионный токен
+# ---------------------------------------------------------------------------
+
+@app.post("/api/auth", response_model=TokenResponse)
+async def auth(body: TelegramAuthRequest, db: AsyncSession = Depends(get_db)):
+    """
+    Фронтенд вызывает один раз при открытии Mini App: присылает строку
+    Telegram.WebApp.initData, сервер проверяет HMAC-подпись и выдаёт
+    сессионный токен. Дальше все запросы идут с заголовком
+    'Authorization: token <token>'.
+    """
+    try:
+        user_data = validate_init_data(body.init_data)
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail=f"Неверная авторизация: {exc}") from exc
+
+    user = await get_or_create_user(db, user_data.telegram_id)
+    return TokenResponse(
+        token=create_session_token(user.telegram_id),
+        user=UserResponse.model_validate(user),
+    )
+
+
+# ---------------------------------------------------------------------------
+# GET /api/templates — галерея шаблонов
+# ---------------------------------------------------------------------------
+
+@app.get("/api/templates", response_model=list[TemplateResponse])
+async def list_templates(db: AsyncSession = Depends(get_db)):
+    """
+    Возвращает список активных шаблонов для галереи на фронтенде
+    со статистикой качества/популярности:
+      avg_rating        — средняя оценка 0..10 (None, если оценок нет)
+      ratings_count     — число оценок
+      generations_count — сколько раз шаблон запускали
+    """
+    templates = (
+        await db.execute(select(Template).where(Template.is_active == True))  # noqa: E712
+    ).scalars().all()
+
+    # Средний рейтинг и число оценок одним GROUP BY-запросом
+    stats_rows = await db.execute(
+        select(
+            Generation.template_id,
+            func.avg(Generation.rating).label("avg"),
+            func.count().label("cnt"),
+        )
+        .where(Generation.rating.isnot(None))
+        .group_by(Generation.template_id)
+    )
+    stats = {tid: (round(avg, 1), cnt) for tid, avg, cnt in stats_rows.all()}
+
+    # Общее число генераций по каждому шаблону
+    totals = await db.execute(
+        select(Generation.template_id, func.count()).group_by(Generation.template_id)
+    )
+    total_map = dict(totals.all())
+
+    return [
+        TemplateResponse(
+            id=t.id,
+            name=t.name,
+            description=t.description,
+            preview_url=t.preview_url,
+            source_video_url=t.source_video_url,
+            reference_video_url=t.reference_video_url,
+            prompt=t.prompt,
+            required_photos=t.required_photos,
+            price_credits=t.price_credits,
+            avg_rating=stats.get(t.id, (None, 0))[0],
+            ratings_count=stats.get(t.id, (None, 0))[1],
+            generations_count=total_map.get(t.id, 0),
+        )
+        for t in templates
+    ]
+
+
+# ---------------------------------------------------------------------------
+# POST /api/generate — загрузка фото и запуск генерации
+# ---------------------------------------------------------------------------
+
+@app.post("/api/generate")
+async def generate(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    telegram_id: int | None = Form(None),
+    template_id: int = Form(...),
+    photos: list[UploadFile] = File(..., alias="photo"),  # 1-3 фото, поле 'photo' в FormData
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Принимает template_id и фото пользователя (одно или несколько).
+
+    Авторизация: предпочтительно заголовок 'Authorization: init <initData>'
+    или 'Authorization: token <...>'; голый telegram_id принимается только
+    в режиме разработки (ALLOW_UNSAFE_AUTH=True).
+
+    Возвращает СРАЗУ, не дожидаясь генерации:
+        {"status": "processing", "task_id": "<id генерации>"}
+
+    Проверки перед запуском: авторизация, бан, техработы (админ проходит всегда),
+    баланс >= цены шаблона, количество фото = template.required_photos,
+    MIME-тип и размер каждого фото (<= 10 МБ), отсутствие активной генерации.
+    Кредиты списываются сразу; при ошибке ИИ возвращаются фоновой задачей.
+    """
+    # 0. Авторизация: подписанные данные Telegram или dev-fallback
+    tg_id = await resolve_user_id(request, telegram_id)
+
+    # 1. Пользователь: находим или создаём (со стартовым балансом)
+    user = await get_or_create_user(db, tg_id)
+
+    # 2. Бан: заблокированным генерировать нельзя
+    if user.is_banned:
+        raise HTTPException(status_code=403, detail="Ваш аккаунт заблокирован")
+
+    # 3. Режим техработ: админы проходят всегда
+    is_admin = tg_id in settings.admin_ids_list
+    if not is_admin and await get_maintenance_mode(db):
+        raise HTTPException(status_code=503, detail="Технические работы")
+
+    # 3a. Rate limit: не более одной активной генерации на пользователя
+    active = (
+        await db.execute(
+            select(Generation).where(
+                Generation.user_id == user.id,
+                Generation.status.in_(("pending", "processing")),
+            )
+        )
+    ).scalars().first()
+    if active is not None:
+        raise HTTPException(status_code=429, detail="Дождитесь завершения текущей генерации")
+
+    # 4. Шаблон
+    template = (
+        await db.execute(select(Template).where(Template.id == template_id))
+    ).scalar_one_or_none()
+    if template is None:
+        raise HTTPException(status_code=404, detail="Шаблон не найден")
+
+    # 5. Количество фото должно совпадать с template.required_photos
+    if len(photos) != template.required_photos:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Для этого шаблона нужно {template.required_photos} фото, получено {len(photos)}",
+        )
+
+    # 6. Баланс: должна хватать на цену шаблона
+    price = template.price_credits
+    if user.credits < price:
+        raise HTTPException(
+            status_code=402,
+            detail=f"Недостаточно генераций: нужно {price}, на балансе {user.credits}.",
+        )
+
+    # 7. Проверка СОДЕРЖИМОГО фото (магические байты) и размера (<= 10 МБ),
+    #    сохранение в uploads/ под расширением, определённым по содержимому
+    saved_paths: list[str] = []
+    for photo in photos:
+        header = await photo.read(12)
+        ext = _sniff_image_ext(header)
+        if ext is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Поддерживаются только изображения JPEG, PNG и WebP",
+            )
+        # Читаем файл чанками: не даём загрузить больше 10 МБ
+        photo_path = UPLOAD_DIR / f"{uuid.uuid4().hex}{ext}"
+        size = len(header)
+        with photo_path.open("wb") as f:
+            f.write(header)
+            while chunk := await photo.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_PHOTO_BYTES:
+                    f.close()
+                    photo_path.unlink(missing_ok=True)
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Фото слишком большое: максимум 10 МБ на файл",
+                    )
+                f.write(chunk)
+        saved_paths.append(str(photo_path))
+
+    # 8. Списание цены: атомарный условный UPDATE — кредиты списываются только
+    #    если их хватает, параллельные запросы не могут уйти в минус.
+    #    Вместе с INSERT генерации ниже уходит в один commit: либо всё, либо ничего.
+    result = await db.execute(
+        update(User)
+        .where(User.id == user.id, User.credits >= price)
+        .values(credits=User.credits - price)
+    )
+    if result.rowcount != 1:
+        raise HTTPException(
+            status_code=402,
+            detail=f"Недостаточно генераций: нужно {price}, на балансе {user.credits}.",
+        )
+    user.credits -= price  # синхронизируем ORM-объект с БД
+
+    generation = Generation(
+        user_id=user.id,
+        template_id=template.id,
+        status="processing",
+        photo_path=";".join(saved_paths),  # несколько фото через ';'
+        price_paid=price,
+    )
+    db.add(generation)
+    await db.commit()
+    await db.refresh(generation)
+
+    # 9. Фоновая задача + мгновенный ответ фронтенду
+    background_tasks.add_task(
+        process_generation,
+        generation_id=generation.id,
+        telegram_id=tg_id,
+        template_id=template.id,
+        prompt=f"{template.prompt}. {template.description or ''}".strip(),
+        cost_usd=template.cost_usd,
+        ai_provider=template.ai_provider,
+    )
+
+    return {"status": "processing", "task_id": str(generation.id)}
+
+
+# ---------------------------------------------------------------------------
+# Фоновая задача: генерация видео + списание баланса + отправка в Telegram
+# ---------------------------------------------------------------------------
+
+async def process_generation(
+    generation_id: int,
+    telegram_id: int,
+    template_id: int,
+    prompt: str,
+    cost_usd: float,
+    ai_provider: str,
+) -> None:
+    """
+    Выполняется В ФОНЕ после ответа клиенту.
+
+    Шаги:
+      1. Берём из БД запись о генерации, шаблон (api_key, провайдер,
+         референс-видео) и пути ко всем фото пользователя.
+      2. Ждём ответа AI API (mock: 5 секунд; реальный Kie.ai: 1-3 минуты).
+      3. При успехе: сохраняем video_url, увеличиваем total_spent пользователя,
+         пишем расход в ai_ledger (себестоимость cost_usd),
+         отправляем видео пользователю методом sendVideo.
+      4. При ошибке: помечаем generation как failed, сохраняем текст ошибки
+         и АВТОМАТИЧЕСКИ возвращаем списанные кредиты (price_paid).
+    """
+    # Фоновая задача живёт вне HTTP-запроса, поэтому открывает свою сессию БД
+    async with SessionLocal() as db:
+        generation = await db.get(Generation, generation_id)
+        if generation is None:
+            logger.error("Фоновая задача: generation %s не найдена", generation_id)
+            return
+
+        # Шаблон нужен для api_key, провайдера и референс-видео.
+        # Ключ передаём как есть (может быть пустым/None): выбор режима
+        # ("mock" -> свой ключ -> общий KIE_API_KEY из .env) делает ai_service.
+        template = await db.get(Template, template_id)
+        api_key = template.api_key if template else None
+        reference_video_url = template.reference_video_url if template else None
+
+        # В generation.photo_path несколько фото хранятся через ';'
+        photo_paths = [p for p in (generation.photo_path or "").split(";") if p]
+
+        try:
+            # --- 1. Генерация через AI API --------------------------------
+            video_url = await ai_service.generate_video(
+                image_paths=photo_paths,
+                prompt=prompt,
+                api_key=api_key,
+                ai_provider=ai_provider,
+                reference_video_url=reference_video_url,
+                model_id=template.fal_model_id if template else None,
+            )
+
+            # --- 2. Фиксируем успех: total_spent + расход в ai_ledger ------
+            generation.status = "completed"
+            generation.video_url = video_url
+            generation.result_video_url = video_url  # ссылка для фронтенда
+
+            # Атомарный инкремент: параллельные операции не затрут друг друга
+            await db.execute(
+                update(User)
+                .where(User.id == generation.user_id)
+                .values(total_spent=User.total_spent + generation.price_paid)
+            )
+            logger.info(
+                "Генерация оплачена: generation=%s, user_id=%s, списано=%s",
+                generation.id, generation.user_id, generation.price_paid,
+            )
+
+            if cost_usd > 0:
+                db.add(
+                    AiLedger(
+                        ai_provider=ai_provider,
+                        operation_type="expense",
+                        amount=cost_usd,
+                        description=f"Генерация #{generation.id} (user {telegram_id})",
+                    )
+                )
+
+            await db.commit()
+
+            # --- 3. Отправляем готовое видео в Telegram --------------------
+            sent = await send_video_to_user(
+                telegram_id=telegram_id,
+                video_url=video_url,
+                caption="Ваше видео готово!",
+                generation_id=generation.id,
+            )
+            if not sent:
+                # Видео есть в БД — фронтенд заберёт его через /api/generations/{id},
+                # но пользователю стоит напомнить нажать Start у бота.
+                logger.warning(
+                    "Видео для telegram_id=%s готово, но не доставлено в Telegram "
+                    "(вероятно, пользователь не нажал Start у бота)",
+                    telegram_id,
+                )
+
+        except ai_service.AIServiceError as exc:
+            # Ошибка AI API: failed + текст ошибки + АВТОМАТИЧЕСКИЙ возврат кредитов
+            generation.status = "failed"
+            generation.error_message = str(exc)
+
+            if generation.price_paid > 0:
+                # Атомарный возврат: параллельные операции не затрут друг друга
+                await db.execute(
+                    update(User)
+                    .where(User.id == generation.user_id)
+                    .values(credits=User.credits + generation.price_paid)
+                )
+                logger.info(
+                    "Возврат %s генераций пользователю user_id=%s из-за ошибки ИИ",
+                    generation.price_paid, generation.user_id,
+                )
+
+            await db.commit()
+            logger.error("Генерация %s не удалась: %s", generation_id, exc)
+
+        finally:
+            # Личные фото пользователя больше не нужны — удаляем с диска
+            # сразу после завершения фоновой задачи (успех или ошибка).
+            for p in photo_paths:
+                try:
+                    Path(p).unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("Не удалось удалить временный файл %s", p)
+            generation.photo_path = None
+            await db.commit()
+
+
+# ---------------------------------------------------------------------------
+# GET /api/generations/my — история «Мои видео» (от новых к старым)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/generations/my", response_model=list[GenerationHistoryResponse])
+async def my_generations(
+    request: Request,
+    telegram_id: int | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Все генерации пользователя + название шаблона для карточек."""
+    tg_id = await resolve_user_id(request, telegram_id)
+    result = await db.execute(
+        select(Generation, Template.name)
+        .join(Template, Generation.template_id == Template.id, isouter=True)
+        .join(User, Generation.user_id == User.id)
+        .where(User.telegram_id == tg_id)
+        .order_by(Generation.created_at.desc(), Generation.id.desc())
+    )
+    return [
+        GenerationHistoryResponse(
+            id=g.id,
+            status=g.status,
+            template_name=name,
+            result_video_url=g.result_video_url or g.video_url,
+            rating=g.rating,
+            error_message=g.error_message,
+            created_at=g.created_at,
+        )
+        for g, name in result.all()
+    ]
+
+
+# ---------------------------------------------------------------------------
+# POST /api/generations/{id}/rate — оценка готового видео от 0 до 10
+# ---------------------------------------------------------------------------
+
+@app.post("/api/generations/{generation_id}/rate")
+async def rate_generation(
+    generation_id: int,
+    body: RateRequest,
+    request: Request,
+    telegram_id: int | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Ставит оценку 0..10; генерация должна принадлежать текущему пользователю."""
+    if not 0 <= body.rating <= 10:
+        raise HTTPException(status_code=422, detail="Оценка должна быть от 0 до 10")
+
+    tg_id = await resolve_user_id(request, telegram_id)
+    generation = (
+        await db.execute(
+            select(Generation).where(
+                Generation.id == generation_id,
+                Generation.user_id == (select(User.id).where(User.telegram_id == tg_id)).scalar_subquery(),
+            )
+        )
+    ).scalar_one_or_none()
+    if generation is None:
+        raise HTTPException(status_code=404, detail="Генерация не найдена")
+    if generation.status != "completed":
+        raise HTTPException(status_code=400, detail="Оценивать можно только готовое видео")
+
+    generation.rating = body.rating
+    await db.commit()
+    return {"status": "ok", "rating": generation.rating}
+
+
+# ---------------------------------------------------------------------------
+# GET /api/generations/{task_id} — статус генерации (поллинг с фронтенда)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/generations/{generation_id}", response_model=GenerationResponse)
+async def get_generation(
+    generation_id: int,
+    request: Request,
+    telegram_id: int | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Статус генерации (поллинг с фронтенда). Владелец определяется по
+    ПРОВЕРЕННОЙ авторизации (token/initData), а не по query-параметру:
+    чужие генерации недоступны даже со знанием чужого telegram_id.
+    """
+    tg_id = await resolve_user_id(request, telegram_id)
+    generation = (
+        await db.execute(
+            select(Generation).where(
+                Generation.id == generation_id,
+                Generation.user_id == (select(User.id).where(User.telegram_id == tg_id)).scalar_subquery(),
+            )
+        )
+    ).scalar_one_or_none()
+    if generation is None:
+        raise HTTPException(status_code=404, detail="Генерация не найдена")
+    return generation
+
+
+# ---------------------------------------------------------------------------
+# Прочие эндпоинты
+# ---------------------------------------------------------------------------
+
+@app.get("/api/me")
+async def me(
+    request: Request,
+    telegram_id: int | None = None,
+    ref: int | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Профиль + служебные флаги для фронтенда.
+
+    ref — telegram_id пригласившего из deep link (start_param вида 'ref_<id>').
+    Учитывается ТОЛЬКО при первой регистрации пользователя.
+
+      is_admin            — ID есть в ADMIN_TELEGRAM_IDS из .env
+      is_banned           — пользователь заблокирован
+      is_maintenance_mode — включены ли техработы (показать баннер)
+      bot_username        — имя бота без @ для реферальных ссылок
+      referrals_count     — сколько друзей пригласил пользователь
+    """
+    tg_id = await resolve_user_id(request, telegram_id)
+    user = await get_or_create_user(db, tg_id, referrer_id=ref)
+    maintenance = await get_maintenance_mode(db)
+    return MeResponse(
+        id=user.id,
+        telegram_id=user.telegram_id,
+        username=user.username,
+        first_name=user.first_name,
+        credits=user.credits,
+        is_admin=user.telegram_id in settings.admin_ids_list,
+        is_banned=user.is_banned,
+        is_maintenance_mode=maintenance,
+        bot_username=settings.bot_username,
+        referrals_count=user.referrals_count,
+    )
+
+
+@app.get("/api/health")
+async def health():
+    """Проверка живости сервиса — удобно для мониторинга."""
+    return {"status": "ok", "time": datetime.now(timezone.utc).isoformat()}

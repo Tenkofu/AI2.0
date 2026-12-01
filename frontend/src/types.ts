@@ -1,0 +1,131 @@
+/**
+ * types.ts — типы данных бэкенда (повторяют Pydantic-схемы из backend/schemas.py).
+ */
+
+// GET /api/templates -> TemplateResponse (публичная схема)
+export interface Template {
+  id: number
+  name: string
+  description: string | null
+  preview_url: string | null
+  source_video_url: string | null
+  reference_video_url: string | null   // референс-видео повторяемого тренда
+  prompt: string
+  required_photos: number
+  price_credits: number
+  avg_rating: number | null      // средняя оценка 0..10 (null — оценок нет)
+  ratings_count: number          // сколько оценок поставлено
+  generations_count: number      // сколько раз шаблон повторяли (популярность)
+}
+
+// GET /api/me -> MeResponse (с флагами админки)
+export interface Me {
+  id: number
+  telegram_id: number
+  username: string | null
+  first_name: string | null
+  credits: number
+  is_admin: boolean
+  is_banned: boolean
+  is_maintenance_mode: boolean
+  bot_username: string       // имя бота без @ — для реферальных ссылок
+  referrals_count: number    // сколько друзей пригласил пользователь
+}
+
+// POST /api/generate -> {"status": "processing", "task_id": "..."}
+export interface GenerateResponse {
+  status: string
+  task_id: string
+}
+
+// GET /api/generations/{task_id}
+export interface GenerationStatus {
+  id: number
+  status: 'processing' | 'completed' | 'failed'
+  video_url: string | null
+  error_message: string | null
+  created_at: string
+}
+
+// GET /api/generations/my — запись истории «Мои видео»
+export interface GenerationHistory {
+  id: number
+  status: 'processing' | 'completed' | 'failed'
+  template_name: string | null
+  result_video_url: string | null
+  rating: number | null
+  error_message: string | null
+  created_at: string
+}
+
+// ======================= Админка =======================
+
+// GET /api/admin/templates
+export interface TemplateAdmin {
+  id: number
+  name: string
+  description: string | null
+  fal_model_id: string
+  prompt: string
+  preview_url: string | null
+  source_video_url: string | null
+  reference_video_url: string | null
+  ai_provider: string
+  api_key: string | null      // приходит замаскированным: 'sk-***1234'
+  required_photos: number
+  price_credits: number
+  cost_usd: number
+  is_active: boolean
+  avg_rating: number | null   // средняя оценка пользователей 0..10
+  ratings_count: number       // сколько оценок поставлено
+  total_generations: number   // всего запусков шаблона
+  is_low_quality: boolean     // >=3 оценок и средняя < 6.0
+}
+
+// POST/PUT /api/admin/templates — все поля необязательны
+export type TemplateUpsert = Partial<Omit<TemplateAdmin, 'id'>>
+
+// GET /api/admin/finance
+export interface FinanceSummary {
+  ai_provider: string
+  total_deposited: number
+  total_spent: number
+  balance: number
+}
+
+export interface LedgerEntry {
+  id: number
+  ai_provider: string
+  operation_type: 'deposit' | 'expense'
+  amount: number
+  description: string | null
+  created_at: string
+}
+
+export interface FinanceResponse {
+  providers: FinanceSummary[]
+  recent_transactions: LedgerEntry[]
+}
+
+// GET /api/admin/users
+export interface UserAdmin {
+  id: number
+  telegram_id: number
+  username: string | null
+  first_name: string | null
+  credits: number
+  is_banned: boolean
+  total_spent: number
+  generations_count: number
+  referrals_count: number
+  created_at: string
+}
+
+// GET /api/admin/errors
+export interface ErrorEntry {
+  id: number
+  user_id: number
+  template_id: number | null
+  error_message: string | null
+  created_at: string
+}

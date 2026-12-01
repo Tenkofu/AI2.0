@@ -1,0 +1,28 @@
+@import "tailwindcss";
+
+/* Тёмная тема по умолчанию — в стиле Telegram */
+html, body, #root {
+  height: 100%;
+  background-color: var(--tg-theme-bg-color, #17212b);
+  color: var(--tg-theme-text-color, #ffffff);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+/* Анимация пульсирующего кольца на экране ожидания */
+@keyframes magic-ring {
+  0%   { transform: rotate(0deg) scale(1);    opacity: 1; }
+  50%  { transform: rotate(180deg) scale(1.15); opacity: 0.6; }
+  100% { transform: rotate(360deg) scale(1);  opacity: 1; }
+}
+.magic-ring {
+  animation: magic-ring 2.4s ease-in-out infinite;
+}
+
+/* Плавное появление модалок */
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(16px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.fade-up {
+  animation: fade-up 0.25s ease-out;
+}
