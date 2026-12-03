@@ -7,6 +7,7 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import { createTemplate, deleteTemplate, fetchAdminTemplates, fetchReferenceSupport, updateTemplate, uploadVideo } from '../../api'
+import { CUSTOM_PROVIDER, MODEL_CATALOG, providerForModel } from '../../modelCatalog'
 import { haptic } from '../../telegram'
 import type { TemplateAdmin, TemplateUpsert } from '../../types'
 
@@ -24,32 +25,6 @@ const EMPTY: TemplateUpsert = {
   name: '', fal_model_id: '', ai_provider: 'Kie.ai', api_key: '', prompt: '',
   reference_video_url: '', required_photos: 1, price_credits: 1, cost_usd: 0, is_active: true,
 }
-
-/**
- * Модели Kie.ai, которые умеет бэкенд (см. DEFAULT_MODEL_ID и ветки
- * _build_task_input в ai_service.py). Пункт «Другая модель» включает
- * текстовое поле для произвольного ID из документации Kie.ai.
- */
-const KIE_MODEL_OPTIONS: { id: string; label: string; hint: string }[] = [
-  {
-    id: 'kling-2.6/image-to-video',
-    label: 'Kling 2.6 — фото → видео (по умолчанию)',
-    hint: 'Одно фото: персонаж или объект «оживает» по промпту. Пустое поле = эта модель.',
-  },
-  {
-    id: 'kling-3.0/video',
-    label: 'Kling 3.0 — 1–3 фото (элементы сцены)',
-    hint: 'До 3 фото: именованные элементы (человек, машина...) в одном видео.',
-  },
-  {
-    id: 'kling-2.6/motion-control',
-    label: 'Kling 2.6 — Motion Control (по референс-видео)',
-    hint: 'Повторяет движение из референс-видео тренда. Нужен загруженный референс.',
-  },
-]
-
-/** Значение пункта «своя модель» в выпадающем меню */
-const CUSTOM_MODEL = '__custom__'
 
 export default function TemplatesTab() {
   const [templates, setTemplates] = useState<TemplateAdmin[]>([])
@@ -69,6 +44,18 @@ export default function TemplatesTab() {
   const [refSupported, setRefSupported] = useState(false)
   /** «Другая модель»: показываем текстовое поле вместо выпадающего списка */
   const [customModel, setCustomModel] = useState(false)
+  /**
+   * Выбранный провайдер каталога (ключ из MODEL_CATALOG или CUSTOM_PROVIDER —
+   * «Другая — ввести ID вручную»). Сам ID модели хранится в form.fal_model_id,
+   * каталог — только удобный двухуровневый выбор над ним.
+   */
+  const [providerKey, setProviderKey] = useState<string>(MODEL_CATALOG[0].key)
+
+  /** Провайдер и выбранная в нём модель — производные для рендера формы */
+  const provider = MODEL_CATALOG.find((p) => p.key === providerKey) ?? null
+  const selectedModel = provider
+    ? provider.models.find((m) => m.id === (form.fal_model_id ?? '').trim()) ?? provider.models[0]
+    : null
 
   // При смене модели уточняем на бэкенде, нужен ли референс-видео.
   // Дебаунс 400 мс — чтобы не дёргать API на каждом символе «Другой модели».
@@ -102,11 +89,10 @@ export default function TemplatesTab() {
   function openForm(t?: TemplateAdmin) {
     if (t) {
       setEditing(t)
-      // ID нет в списке известных моделей -> сразу режим «Другая модель»
-      setCustomModel(
-        Boolean(t.fal_model_id) &&
-        !KIE_MODEL_OPTIONS.some((m) => m.id === t.fal_model_id),
-      )
+      // ID есть в каталоге -> его провайдер; нет -> режим «Другая модель»
+      const prov = t.fal_model_id ? providerForModel(t.fal_model_id) : MODEL_CATALOG[0]
+      setProviderKey(prov ? prov.key : CUSTOM_PROVIDER)
+      setCustomModel(Boolean(t.fal_model_id) && !prov)
       setForm({
         name: t.name, description: t.description, ai_provider: t.ai_provider,
         fal_model_id: t.fal_model_id,
@@ -118,6 +104,7 @@ export default function TemplatesTab() {
     } else {
       setEditing(null)
       setForm(EMPTY)
+      setProviderKey(MODEL_CATALOG[0].key)
       setCustomModel(false)
     }
     setShowForm(true)
@@ -279,50 +266,67 @@ export default function TemplatesTab() {
               </label>
             ))}
 
-            {/* Модель Kie.ai: выпадающий список известных моделей бэкенда;
-                «Другая модель» открывает текстовое поле для произвольного ID */}
+            {/* Провайдер → модель: двухуровневый выбор как в Kie.ai.
+                Каталог — только удобство над form.fal_model_id; «Другая»
+                открывает текстовое поле для произвольного ID из docs.kie.ai */}
             <label className="block">
-              <span className="text-xs opacity-60">Модель Kie.ai</span>
+              <span className="text-xs opacity-60">Провайдер (генерация через Kie.ai)</span>
               <select
-                value={
-                  customModel
-                    ? CUSTOM_MODEL
-                    : form.fal_model_id || KIE_MODEL_OPTIONS[0].id
-                }
+                value={providerKey}
                 onChange={(e) => {
-                  const v = e.target.value
-                  if (v === CUSTOM_MODEL) {
+                  const k = e.target.value
+                  setProviderKey(k)
+                  if (k === CUSTOM_PROVIDER) {
                     setCustomModel(true)
                   } else {
                     setCustomModel(false)
-                    setForm({ ...form, fal_model_id: v })
+                    const prov = MODEL_CATALOG.find((p) => p.key === k)
+                    if (prov) {
+                      setForm((f) => ({
+                        ...f,
+                        fal_model_id: prov.models[0].id,
+                        ai_provider: prov.aiProviderName,
+                      }))
+                    }
                   }
                 }}
                 className="mt-1 w-full rounded-lg bg-white/10 px-2 py-2 text-sm outline-none"
               >
-                {KIE_MODEL_OPTIONS.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
+                {MODEL_CATALOG.map((p) => (
+                  <option key={p.key} value={p.key}>{p.name}</option>
                 ))}
-                <option value={CUSTOM_MODEL}>Другая модель — ввести ID вручную</option>
+                <option value={CUSTOM_PROVIDER}>Другая — ввести ID вручную</option>
               </select>
-              {customModel ? (
+            </label>
+
+            {provider && selectedModel && (
+              <label className="block">
+                <span className="text-xs opacity-60">Модель</span>
+                <select
+                  value={selectedModel.id}
+                  onChange={(e) => setForm({ ...form, fal_model_id: e.target.value })}
+                  className="mt-1 w-full rounded-lg bg-white/10 px-2 py-2 text-sm outline-none"
+                >
+                  {provider.models.map((m) => (
+                    <option key={m.id} value={m.id}>{m.label}</option>
+                  ))}
+                </select>
+                <span className="mt-1 block text-xs opacity-40">{selectedModel.hint}</span>
+              </label>
+            )}
+
+            {customModel && (
+              <label className="block">
+                <span className="text-xs opacity-60">ID модели (из документации Kie.ai)</span>
                 <input
                   type="text"
                   value={form.fal_model_id ?? ''}
                   onChange={(e) => setForm({ ...form, fal_model_id: e.target.value })}
-                  placeholder="точный ID модели из документации Kie.ai"
+                  placeholder="точный ID модели, например bytedance/seedance-2-5"
                   className="mt-1 w-full rounded-lg bg-white/10 px-3 py-2 text-sm outline-none"
                 />
-              ) : (
-                <span className="mt-1 block text-xs opacity-40">
-                  {KIE_MODEL_OPTIONS.find(
-                    (m) => m.id === (form.fal_model_id ?? ''),
-                  )?.hint ?? KIE_MODEL_OPTIONS[0].hint}
-                </span>
-              )}
-            </label>
+              </label>
+            )}
 
             {/* API-ключ необязателен: пусто -> общий KIE_API_KEY из .env; "mock" -> тестовый режим */}
             <label className="block">

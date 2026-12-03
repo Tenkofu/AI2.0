@@ -23,10 +23,14 @@ ai_service.py — интеграция с AI API Kie.ai (https://kie.ai) + бе�
 main.py поймает её, вернёт кредиты пользователю и запишет ошибку в админку.
 
 Формат input зависит от модели (см. _build_kie_input):
-  - kling-2.6/image-to-video (дефолт): image_urls + duration/aspect_ratio/sound;
+  - kling-2.6/image-to-video (дефолт) и семейство kling: image_urls +
+    duration/aspect_ratio/sound;
   - kling-3.0/video с 2-3 фото: именованные элементы kling_elements, промпт
     ссылается на них через @element_N (дописываем автоматически);
-  - kling-2.6/motion-control: input_urls (фото) + video_urls (референс-видео).
+  - kling-2.6/motion-control: input_urls (фото) + video_urls (референс-видео);
+  - bytedance/seedance-2.*: reference_image_urls + reference_video_urls;
+  - hailuo/2-3, bytedance/v1-*, wan/2-5: одиночное фото в поле image_url;
+  - остальные (veo-3-1, wan/2-6, grok-imagine, pixverse): image_urls.
 """
 import asyncio
 import json
@@ -53,6 +57,12 @@ KIE_UPLOAD_PATH = "images/user-uploads"
 DEFAULT_MODEL_ID = "kling-2.6/image-to-video"
 # Модели, принимающие 2-3 фото объекта через именованные элементы
 MULTI_ELEMENT_MODELS = ("kling-3.0/video",)
+# Seedance 2.x: фото и референс-видео уходят как 'reference_image_urls' /
+# 'reference_video_urls' (docs.kie.ai -> Bytedance Seedance 2.x)
+SEEDANCE_2_PREFIX = "bytedance/seedance-2"
+# Провайдеры, принимающие ОДНО фото в поле 'image_url', а не массивом
+# (docs.kie.ai -> Hailuo 2.3, ByteDance V1 Pro, Wan 2.5)
+SINGLE_IMAGE_URL_MODELS = ("hailuo/", "bytedance/v1", "wan/2-5")
 
 # Общие параметры генерации для моделей Kling (image/video)
 DEFAULT_DURATION = "5"          # 5 секунд
@@ -228,7 +238,13 @@ def _build_kie_input(
       - kling-3.0/video с 2-3 фото: kling_elements — именованные элементы,
         на которые промпт ссылается через '@<name>' (недостающие ссылки
         дописываем в конец промпта, иначе Kie.ai проигнорирует элементы);
-      - остальные (в т.ч. kling-2.6/image-to-video): массив image_urls.
+      - bytedance/seedance-2.*: reference_image_urls + (опционально)
+        reference_video_urls — Seedance 2.x умеет повторять референс-видео;
+      - hailuo/2-3, bytedance/v1-*, wan/2-5: одиночное фото в поле image_url;
+      - остальные (kling-2.6/image-to-video, kling/v3-turbo, kling-3.0-omni,
+        kling-4.0/flash-*, veo-3-1, wan/2-6, grok-imagine, pixverse): массив
+        image_urls; kling-специфичные duration/aspect_ratio/sound уходят
+        только семейству kling, veo — ещё и aspect_ratio.
     """
     inp: dict[str, Any] = {"prompt": prompt}
 
@@ -261,24 +277,38 @@ def _build_kie_input(
         inp["sound"] = False
         return inp
 
+    if model_id.startswith(SEEDANCE_2_PREFIX):
+        inp["reference_image_urls"] = image_urls
+        if video_url:
+            inp["reference_video_urls"] = [video_url]
+        return inp
+
+    if model_id.startswith(SINGLE_IMAGE_URL_MODELS) and image_urls:
+        inp["image_url"] = image_urls[0]
+        return inp
+
     inp["image_urls"] = image_urls
-    inp["duration"] = DEFAULT_DURATION
-    inp["aspect_ratio"] = DEFAULT_ASPECT_RATIO
-    inp["sound"] = False
+    if model_id.startswith("kling"):
+        inp["duration"] = DEFAULT_DURATION
+        inp["aspect_ratio"] = DEFAULT_ASPECT_RATIO
+        inp["sound"] = False
+    elif model_id.startswith("veo"):
+        inp["aspect_ratio"] = DEFAULT_ASPECT_RATIO
     return inp
 
 
 def supports_reference_video(model_id: str) -> bool:
     """
     True, если _build_kie_input РЕАЛЬНО передаёт video_url в Kie.ai
-    для этой модели (сейчас — только семейство motion-control).
+    для этой модели (сейчас — семейство motion-control и Seedance 2.x
+    через reference_video_urls).
 
     Единственный источник правды для админки: блок «Референс-видео»
     в форме шаблона показывается только для таких моделей.
     Менять ВМЕСТЕ с _build_kie_input. Сравнение регистрозависимое —
     зеркалит поведение _build_kie_input.
     """
-    return "motion-control" in model_id
+    return "motion-control" in model_id or model_id.startswith(SEEDANCE_2_PREFIX)
 
 
 # ---------------------------------------------------------------------------
