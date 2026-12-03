@@ -11,6 +11,10 @@ uvicorn[standard]>=0.34             # [standard] добавляет websockets �
 sqlalchemy[asyncio]>=2.0
 aiosqlite>=0.20                     # асинхронный драйвер для SQLite
 
+# PostgreSQL для прода (Vercel/Neon/Supabase): постоянная БД вместо эфемерного
+# SQLite на диске инстанса. Локально драйвер просто не используется.
+psycopg[binary]>=3.2
+
 # Настройки и переменные окружения
 pydantic-settings>=2.7              # класс Settings, читает .env
 python-dotenv>=1.0                  # подхватывает .env (нужен pydantic-settings'у)
