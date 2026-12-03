@@ -6,6 +6,16 @@ html, body, #root {
   background-color: var(--tg-theme-bg-color, #17212b);
   color: var(--tg-theme-text-color, #ffffff);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  /* Говорим браузеру, что весь интерфейс тёмный: нативный попап <select>,
+     скроллбары и другие контролы рисуются в тёмной схеме, а не белыми */
+  color-scheme: dark;
+}
+
+/* Строки выпадающего списка <select>: часть WebView игнорирует color-scheme
+   для попапа и рисует белый фон со светлым текстом — задаём цвета явно */
+select option {
+  background-color: #232e3c;
+  color: #ffffff;
 }
 
 /* Анимация пульсирующего кольца на экране ожидания */
