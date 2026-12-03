@@ -16,6 +16,7 @@ from pathlib import Path
 from auth import get_current_user
 from config import settings
 from database import get_db
+import ai_service
 from models import AiLedger, Generation, ReferenceFile, ReferenceFileChunk, SystemSettings, Template, User
 from schemas import (
     BanRequest,
@@ -125,6 +126,22 @@ def _reference_file_url(request: Request, file_id: str) -> str:
     """Абсолютная ссылка на раздачу файла: Kie.ai и <video> требуют http(s)."""
     base = _public_base_url(request) or settings.API_BASE_URL.rstrip("/")
     return f"{base}/api/reference-files/{file_id}"
+
+
+@router.get("/models/reference-support")
+async def admin_model_reference_support(
+    model_id: str = Query(..., description="ID модели Kie.ai"),
+    _admin: User = Depends(get_current_admin),
+):
+    """
+    Поддерживает ли модель референс-видео. Решает ai_service.supports_reference_video —
+    та же логика, что и при сборке запроса к Kie.ai, поэтому UI не разойдётся
+    с реальным поведением генерации.
+    """
+    return {
+        "model_id": model_id,
+        "supports_reference_video": ai_service.supports_reference_video(model_id),
+    }
 
 
 @router.post("/reference-files/init")

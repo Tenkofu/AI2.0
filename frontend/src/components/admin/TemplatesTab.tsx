@@ -6,7 +6,7 @@
  * не секреты, по ним в списке рисуется бейдж режима.
  */
 import { useCallback, useEffect, useState } from 'react'
-import { createTemplate, deleteTemplate, fetchAdminTemplates, updateTemplate, uploadVideo } from '../../api'
+import { createTemplate, deleteTemplate, fetchAdminTemplates, fetchReferenceSupport, updateTemplate, uploadVideo } from '../../api'
 import { haptic } from '../../telegram'
 import type { TemplateAdmin, TemplateUpsert } from '../../types'
 
@@ -59,8 +59,32 @@ export default function TemplatesTab() {
   const [error, setError] = useState<string | null>(null)
   const [uploadingVideo, setUploadingVideo] = useState(false)
   const [uploadProgress, setUploadProgress] = useState(0)
+  /**
+   * Поддерживает ли выбранная модель референс-видео — спрашиваем бэкенд
+   * (ai_service.supports_reference_video). Блок «Референс-видео» в форме
+   * показывается только для таких моделей, администратору не нужно гадать.
+   * Стартуем false: модель по умолчанию (kling-2.6/image-to-video) референс
+   * не использует; эффект ниже уточняет флаг при смене модели.
+   */
+  const [refSupported, setRefSupported] = useState(false)
   /** «Другая модель»: показываем текстовое поле вместо выпадающего списка */
   const [customModel, setCustomModel] = useState(false)
+
+  // При смене модели уточняем на бэкенде, нужен ли референс-видео.
+  // Дебаунс 400 мс — чтобы не дёргать API на каждом символе «Другой модели».
+  useEffect(() => {
+    const modelId = (form.fal_model_id ?? '').trim()
+    if (!modelId) {
+      setRefSupported(false)
+      return
+    }
+    const timer = setTimeout(() => {
+      fetchReferenceSupport(modelId)
+        .then(setRefSupported)
+        .catch(() => setRefSupported(true)) // сеть упала — лучше показать блок, чем спрятать
+    }, 400)
+    return () => clearTimeout(timer)
+  }, [form.fal_model_id])
 
   const load = useCallback(async () => {
     try {
@@ -327,7 +351,9 @@ export default function TemplatesTab() {
               />
             </label>
 
-            {/* Загрузчик референс-видео: файл с устройства + предпросмотр */}
+            {/* Загрузчик референс-видео: только для моделей, которые реально
+                используют референс (спрашиваем бэкенд, см. refSupported) */}
+            {refSupported && (
             <div className="rounded-xl bg-white/5 p-3 space-y-2">
               <span className="text-xs opacity-60">Референс-видео тренда</span>
               {form.reference_video_url && (
@@ -364,6 +390,7 @@ export default function TemplatesTab() {
                 />
               </label>
             </div>
+            )}
 
             <label className="block">
               <span className="text-xs opacity-60">Промпт</span>

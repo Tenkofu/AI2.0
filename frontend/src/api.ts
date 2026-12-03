@@ -186,6 +186,21 @@ export async function fetchAdminTemplates(): Promise<TemplateAdmin[]> {
   return res.json()
 }
 
+/**
+ * GET /api/admin/models/reference-support — использует ли модель референс-видео.
+ * Решает бэкенд (ai_service.supports_reference_video) — та же логика,
+ * что и при сборке запроса к Kie.ai, поэтому UI не может разойтись с генерацией.
+ */
+export async function fetchReferenceSupport(modelId: string): Promise<boolean> {
+  const res = await fetch(
+    `${API_URL}/api/admin/models/reference-support?model_id=${encodeURIComponent(modelId)}`,
+    { headers: authHeaders() },
+  )
+  if (!res.ok) return parseError(res)
+  const data = (await res.json()) as { supports_reference_video: boolean }
+  return data.supports_reference_video
+}
+
 export async function createTemplate(body: TemplateUpsert): Promise<TemplateAdmin> {
   const res = await fetch(`${API_URL}/api/admin/templates`, {
     method: 'POST',
