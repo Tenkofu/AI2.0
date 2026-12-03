@@ -115,7 +115,7 @@ export default function TemplatesTab() {
         setUploadProgress(Math.round((sent / total) * 100)),
       )
       setForm((f) => ({ ...f, reference_video_url: url }))
-      haptic('success' as never)
+      haptic('success')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка загрузки видео')
     } finally {
@@ -132,8 +132,8 @@ export default function TemplatesTab() {
       if (editing) await updateTemplate(editing.id, body)
       else await createTemplate(body)
       setShowForm(false)
-      haptic('success' as never)
       await load()
+      haptic('success')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ошибка сохранения')
     }

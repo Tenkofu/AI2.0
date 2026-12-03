@@ -90,9 +90,27 @@ export function waitForTelegramInitData(
   })
 }
 
-/** Тактильный отклик (лёгкая вибрация) — безопасно работает и вне Telegram */
-export function haptic(style: 'light' | 'medium' | 'heavy' = 'light'): void {
-  tg?.HapticFeedback?.impactOccurred(style)
+/**
+ * Тактильный отклик — безопасно работает и вне Telegram.
+ * 'success' / 'warning' / 'error' уходят в notificationOccurred (событие),
+ * остальные — в impactOccurred (сила удара). Любая ошибка Telegram
+ * (неизвестный стиль, старый клиент) глушится: вибрация не должна ломать
+ * логику приложения.
+ */
+export type HapticStyle = 'light' | 'medium' | 'heavy' | 'success' | 'warning' | 'error'
+
+export function haptic(style: HapticStyle = 'light'): void {
+  const hf = tg?.HapticFeedback
+  if (!hf) return
+  try {
+    if (style === 'success' || style === 'warning' || style === 'error') {
+      hf.notificationOccurred(style)
+    } else {
+      hf.impactOccurred(style)
+    }
+  } catch {
+    // Игнорируем: тактильный отклик не критичен
+  }
 }
 
 /** Отклик выбора (переключение фильтров/чипсов) — selectionChanged в Telegram */
