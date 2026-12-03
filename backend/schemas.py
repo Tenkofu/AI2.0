@@ -49,6 +49,7 @@ class GenerationResponse(BaseModel):
     status: str
     video_url: str | None
     error_message: str | None
+    media_type: str = "video"   # 'video' или 'image' (text-to-image модели)
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -62,6 +63,7 @@ class GenerationHistoryResponse(BaseModel):
     result_video_url: str | None             # готовое видео (или /uploads/... при mock)
     rating: int | None                       # оценка пользователя 0..10
     error_message: str | None
+    media_type: str = "video"                # 'video' или 'image'
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

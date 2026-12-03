@@ -7,7 +7,7 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import { createTemplate, deleteTemplate, fetchAdminTemplates, fetchReferenceSupport, updateTemplate, uploadVideo } from '../../api'
-import { CUSTOM_PROVIDER, MODEL_CATALOG, providerForModel } from '../../modelCatalog'
+import { CUSTOM_PROVIDER, MODEL_CATALOG, providerForModel, resolveModelInfo } from '../../modelCatalog'
 import { haptic } from '../../telegram'
 import type { TemplateAdmin, TemplateUpsert } from '../../types'
 
@@ -56,6 +56,26 @@ export default function TemplatesTab() {
   const selectedModel = provider
     ? provider.models.find((m) => m.id === (form.fal_model_id ?? '').trim()) ?? provider.models[0]
     : null
+
+  /**
+   * Параметры выбранной модели: kind (video/image) и лимит фото (0 —
+   * работает только по тексту). Для «Другой модели» выводим их из ID
+   * (text-to-image / text-to-video в ID → без фото), см. resolveModelInfo.
+   */
+  const modelInfo = provider && selectedModel ? selectedModel : resolveModelInfo(form.fal_model_id ?? '')
+
+  // Шаблон «только текст»: селект «Фото» скрыт, required_photos принудительно 0.
+  // При возврате на фото-модель клэмпим обратно в 1..maxPhotos этой модели.
+  useEffect(() => {
+    const max = modelInfo.maxPhotos
+    if (max === 0) {
+      if (form.required_photos !== 0) setForm((f) => ({ ...f, required_photos: 0 }))
+    } else if (!form.required_photos || form.required_photos < 1 || form.required_photos > max) {
+      setForm((f) => ({ ...f, required_photos: Math.min(Math.max(1, f.required_photos ?? 1), max) }))
+    }
+    // Реагируем только на смену лимита фото выбранной модели
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modelInfo.maxPhotos])
 
   // При смене модели уточняем на бэкенде, нужен ли референс-видео.
   // Дебаунс 400 мс — чтобы не дёргать API на каждом символе «Другой модели».
@@ -207,7 +227,7 @@ export default function TemplatesTab() {
                 {keyModeBadge(t.api_key)!.label}
               </span>
             )}
-            · {t.required_photos} фото · ✨{t.price_credits} · ${t.cost_usd} · 🎬 {t.total_generations}
+            · {t.required_photos === 0 ? 'без фото' : `${t.required_photos} фото`} · ✨{t.price_credits} · ${t.cost_usd} · 🎬 {t.total_generations}
           </p>
 
           {/* Бейдж качества: зелёный/серый при нормальном рейтинге, красный при низком */}
@@ -322,10 +342,21 @@ export default function TemplatesTab() {
                   type="text"
                   value={form.fal_model_id ?? ''}
                   onChange={(e) => setForm({ ...form, fal_model_id: e.target.value })}
-                  placeholder="точный ID модели, например bytedance/seedance-2-5"
+                  placeholder="точный ID модели, например minimax-h3/text-to-image"
                   className="mt-1 w-full rounded-lg bg-white/10 px-3 py-2 text-sm outline-none"
                 />
+                <span className="mt-1 block text-xs opacity-40">
+                  ID с text-to-image / text-to-video работают без фото — клиент введёт промпт
+                </span>
               </label>
+            )}
+
+            {/* Модель без фото (text-to-image / text-to-video): пояснение вместо селекта «Фото» */}
+            {modelInfo.maxPhotos === 0 && (
+              <p className="rounded-lg bg-sky-500/10 px-3 py-2 text-xs leading-relaxed text-sky-300">
+                Эта модель генерирует без фото — пользователь введёт свой промпт.
+                Поле «Фото» скрыто, шаблон сохранится с 0 обязательных фото.
+              </p>
             )}
 
             {/* API-ключ необязателен: пусто -> общий KIE_API_KEY из .env; "mock" -> тестовый режим */}
@@ -406,17 +437,26 @@ export default function TemplatesTab() {
               />
             </label>
 
-            <div className="grid grid-cols-3 gap-2">
-              <label className="block">
-                <span className="text-xs opacity-60">Фото</span>
-                <select
-                  value={form.required_photos}
-                  onChange={(e) => setForm({ ...form, required_photos: Number(e.target.value) })}
-                  className="mt-1 w-full rounded-lg bg-white/10 px-2 py-2 text-sm outline-none"
-                >
-                  {[1, 2, 3].map((n) => <option key={n} value={n}>{n}</option>)}
-                </select>
-              </label>
+            <div className={modelInfo.maxPhotos > 0 ? 'grid grid-cols-3 gap-2' : 'grid grid-cols-2 gap-2'}>
+              {modelInfo.maxPhotos > 0 && (
+                <label className="block">
+                  <span className="text-xs opacity-60">Фото</span>
+                  <select
+                    value={form.required_photos}
+                    onChange={(e) => setForm({ ...form, required_photos: Number(e.target.value) })}
+                    className="mt-1 w-full rounded-lg bg-white/10 px-2 py-2 text-sm outline-none"
+                  >
+                    {Array.from({ length: modelInfo.maxPhotos }, (_, i) => i + 1).map((n) => (
+                      <option key={n} value={n}>{n}</option>
+                    ))}
+                  </select>
+                  {modelInfo.maxPhotos > 1 && (
+                    <span className="mt-1 block text-xs opacity-40">
+                      максимум {modelInfo.maxPhotos} для этой модели
+                    </span>
+                  )}
+                </label>
+              )}
               <label className="block">
                 <span className="text-xs opacity-60">Цена ✨</span>
                 <input

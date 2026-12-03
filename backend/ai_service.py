@@ -30,7 +30,9 @@ main.py поймает её, вернёт кредиты пользовател�
   - kling-2.6/motion-control: input_urls (фото) + video_urls (референс-видео);
   - bytedance/seedance-2.*: reference_image_urls + reference_video_urls;
   - hailuo/2-3, bytedance/v1-*, wan/2-5: одиночное фото в поле image_url;
-  - остальные (veo-3-1, wan/2-6, grok-imagine, pixverse): image_urls.
+  - остальные (veo-3-1, wan/2-6, grok-imagine, pixverse): image_urls;
+  - text-to-video / text-to-image модели (фото не передано вовсе): поля
+    изображений НЕ добавляются — уходит только prompt и общие параметры.
 """
 import asyncio
 import json
@@ -106,21 +108,23 @@ async def generate_video(
     """
     template_key = (api_key or "").strip()
 
-    # 1) "mock" в шаблоне — бесплатный тестовый режим (заглушка)
-    if template_key.lower() == "mock":
-        return await generate_video_mock(image_paths, prompt, reference_video_url)
-
-    # 2) свой непустой ключ шаблона; 3) иначе общий KIE_API_KEY из .env
-    key = template_key or settings.KIE_API_KEY.strip()
-    if not key:
-        raise AIServiceError("Не задан KIE_API_KEY в настройках сервера (.env)")
-
     # ID модели: сначала явный fal_model_id, иначе ai_provider, если там путь
     effective_model = model_id or ""
     if "/" not in effective_model and "/" in (ai_provider or ""):
         effective_model = ai_provider
     if not effective_model:
         effective_model = DEFAULT_MODEL_ID
+
+    # 1) "mock" в шаблоне — бесплатный тестовый режим (заглушка)
+    if template_key.lower() == "mock":
+        return await generate_video_mock(
+            image_paths, prompt, reference_video_url, model_id=effective_model
+        )
+
+    # 2) свой непустой ключ шаблона; 3) иначе общий KIE_API_KEY из .env
+    key = template_key or settings.KIE_API_KEY.strip()
+    if not key:
+        raise AIServiceError("Не задан KIE_API_KEY в настройках сервера (.env)")
     if effective_model.startswith("fal-ai/"):
         logger.warning(
             "ID модели '%s' выглядит как ID fal.ai — у Kie.ai свои ID "
@@ -144,18 +148,23 @@ async def generate_video_mock(
     image_paths: list[str],
     prompt: str,
     reference_video_url: str | None = None,
+    model_id: str | None = None,
 ) -> str:
     """Имитирует запрос к AI API: 5 секунд ожидания и тестовая ссылка."""
     logger.info(
-        "MOCK generate_video: фото=%d шт. %s, reference=%s, prompt=%r",
-        len(image_paths), image_paths, reference_video_url, prompt,
+        "MOCK generate_video: модель=%s, фото=%d шт. %s, reference=%s, prompt=%r",
+        model_id, len(image_paths), image_paths, reference_video_url, prompt,
     )
 
     await asyncio.sleep(5)  # имитация 1-3 минут реальной генерации (сокращено до 5 с)
 
-    fake_video_url = "https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
-    logger.info("MOCK generate_video: готово -> %s", fake_video_url)
-    return fake_video_url
+    # text-to-image модели выдают картинку, остальные — видео
+    if model_id and "text-to-image" in model_id:
+        fake_url = "https://picsum.photos/seed/createai/576/1024.jpg"
+    else:
+        fake_url = "https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
+    logger.info("MOCK generate_video: готово -> %s", fake_url)
+    return fake_url
 
 
 # ---------------------------------------------------------------------------
@@ -244,12 +253,16 @@ def _build_kie_input(
       - остальные (kling-2.6/image-to-video, kling/v3-turbo, kling-3.0-omni,
         kling-4.0/flash-*, veo-3-1, wan/2-6, grok-imagine, pixverse): массив
         image_urls; kling-специфичные duration/aspect_ratio/sound уходят
-        только семейству kling, veo — ещё и aspect_ratio.
+        только семейству kling, veo — ещё и aspect_ratio;
+      - если фото НЕТ (text-to-video / text-to-image модели), поля
+        изображений не добавляются вовсе: Kie.ai принимает такие input
+        только с prompt (+ общие параметры).
     """
     inp: dict[str, Any] = {"prompt": prompt}
 
     if "motion-control" in model_id:
-        inp["input_urls"] = image_urls
+        if image_urls:
+            inp["input_urls"] = image_urls
         if video_url:
             inp["video_urls"] = [video_url]
         inp["mode"] = "720p"
@@ -278,7 +291,8 @@ def _build_kie_input(
         return inp
 
     if model_id.startswith(SEEDANCE_2_PREFIX):
-        inp["reference_image_urls"] = image_urls
+        if image_urls:
+            inp["reference_image_urls"] = image_urls
         if video_url:
             inp["reference_video_urls"] = [video_url]
         return inp
@@ -287,7 +301,8 @@ def _build_kie_input(
         inp["image_url"] = image_urls[0]
         return inp
 
-    inp["image_urls"] = image_urls
+    if image_urls:
+        inp["image_urls"] = image_urls
     if model_id.startswith("kling"):
         inp["duration"] = DEFAULT_DURATION
         inp["aspect_ratio"] = DEFAULT_ASPECT_RATIO

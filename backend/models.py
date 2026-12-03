@@ -109,6 +109,8 @@ class Generation(Base):
     fal_request_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
     video_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     result_video_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)  # ссылка на готовый ролик (дубль video_url для фронтенда)
+    # Тип результата: 'video' или 'image' (text-to-image модели отдают картинку)
+    media_type: Mapped[str] = mapped_column(String(8), default="video")
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # Оценка пользователя от 0 до 10 (None — пока не оценил)

@@ -199,6 +199,17 @@ def _sniff_image_ext(header: bytes) -> str | None:
     return None
 
 
+def _detect_media_type(url: str | None) -> str:
+    """
+    Тип результата по ссылке: 'image', если URL оканчивается расширением
+    картинки (text-to-image модели отдают .jpg/.png/.webp/...), иначе 'video'.
+    """
+    if not url:
+        return "video"
+    path = url.split("?", 1)[0].split("#", 1)[0]
+    return "image" if path.lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".gif")) else "video"
+
+
 # ---------------------------------------------------------------------------
 # GET /api/templates — галерея шаблонов
 # ---------------------------------------------------------------------------
@@ -262,11 +273,13 @@ async def generate(
     background_tasks: BackgroundTasks,
     user: User = Depends(get_current_user),
     template_id: int = Form(...),
-    photos: list[UploadFile] = File(..., alias="photo"),  # 1-3 фото, поле 'photo' в FormData
+    photos: list[UploadFile] | None = File(None, alias="photo"),  # 0-3 фото, поле 'photo'
+    user_prompt: str | None = Form(None),  # промпт клиента (обязателен для шаблонов без фото)
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Принимает template_id и фото пользователя (одно или несколько).
+    Принимает template_id, фото пользователя (если модель работает с фото)
+    и промпт клиента (обязателен для шаблонов без фото, required_photos=0).
 
     Авторизация: заголовок X-Telegram-Init-Data с подписанным initData
     (зависимость get_current_user: проверка подписи, поиск/создание
@@ -276,7 +289,8 @@ async def generate(
         {"status": "processing", "task_id": "<id генерации>"}
 
     Проверки перед запуском: авторизация, техработы (админ проходит всегда),
-    баланс >= цены шаблона, количество фото = template.required_photos,
+    баланс >= цены шаблона, количество фото = template.required_photos
+    (0 — генерация только по тексту), непустой итоговый промпт,
     MIME-тип и размер каждого фото (<= 10 МБ), отсутствие активной генерации.
     Кредиты списываются сразу; при ошибке ИИ возвращаются фоновой задачей.
     """
@@ -306,14 +320,34 @@ async def generate(
     if template is None:
         raise HTTPException(status_code=404, detail="Шаблон не найден")
 
-    # 4. Количество фото должно совпадать с template.required_photos
-    if len(photos) != template.required_photos:
+    # 4. Промпт: приоритет у введённого клиентом (шаблоны «только текст»),
+    #    иначе — промпт и описание шаблона, как раньше
+    prompt = (user_prompt or "").strip()
+    if len(prompt) > 5000:
         raise HTTPException(
             status_code=400,
-            detail=f"Для этого шаблона нужно {template.required_photos} фото, получено {len(photos)}",
+            detail="Промпт слишком длинный: максимум 5000 символов",
+        )
+    if not prompt:
+        prompt = f"{template.prompt}. {template.description or ''}".strip()
+    # Фолбэк-формула при пустых промпте и описании шаблона даёт точку —
+    # отправлять её в модель бессмысленно, просим клиента описать запрос.
+    if not prompt or prompt == ".":
+        raise HTTPException(
+            status_code=400,
+            detail="Опишите, что нужно сгенерировать, в поле промпта",
         )
 
-    # 5. Баланс: должна хватать на цену шаблона
+    # 5. Количество фото должно совпадать с template.required_photos
+    #    (0 — шаблон без фото, генерирует из текста)
+    photo_list = photos or []
+    if len(photo_list) != template.required_photos:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Для этого шаблона нужно {template.required_photos} фото, получено {len(photo_list)}",
+        )
+
+    # 6. Баланс: должна хватать на цену шаблона
     price = template.price_credits
     if user.credits < price:
         raise HTTPException(
@@ -321,10 +355,10 @@ async def generate(
             detail=f"Недостаточно генераций: нужно {price}, на балансе {user.credits}.",
         )
 
-    # 6. Проверка СОДЕРЖИМОГО фото (магические байты) и размера (<= 10 МБ),
+    # 7. Проверка СОДЕРЖИМОГО фото (магические байты) и размера (<= 10 МБ),
     #    сохранение в uploads/ под расширением, определённым по содержимому
     saved_paths: list[str] = []
-    for photo in photos:
+    for photo in photo_list:
         header = await photo.read(12)
         ext = _sniff_image_ext(header)
         if ext is None:
@@ -349,20 +383,23 @@ async def generate(
                 f.write(chunk)
         saved_paths.append(str(photo_path))
 
-    # 7. Списание цены: атомарный условный UPDATE — кредиты списываются только
+    # 8. Списание цены: атомарный условный UPDATE — кредиты списываются только
     #    если их хватает, параллельные запросы не могут уйти в минус.
     #    Вместе с INSERT генерации ниже уходит в один commit: либо всё, либо ничего.
     result = await db.execute(
         update(User)
         .where(User.id == user.id, User.credits >= price)
         .values(credits=User.credits - price)
+        .execution_options(synchronize_session=False)
     )
     if result.rowcount != 1:
         raise HTTPException(
             status_code=402,
             detail=f"Недостаточно генераций: нужно {price}, на балансе {user.credits}.",
         )
-    user.credits -= price  # синхронизируем ORM-объект с БД
+    # ВАЖНО: user.credits в сессии НЕ трогаем. synchronize_session=auto после
+    # UPDATE сам синхронизирует ORM-объект; ручная правка делала его dirty,
+    # и commit уходил в БД ВТОРЫМ списанием (баланс уменьшался вдвое).
 
     generation = Generation(
         user_id=user.id,
@@ -375,13 +412,15 @@ async def generate(
     await db.commit()
     await db.refresh(generation)
 
-    # 8. Фоновая задача + мгновенный ответ фронтенду
+    # 9. Фоновая задача + мгновенный ответ фронтенду.
+    #    Промпт берём УЖЕ вычисленный выше (user_prompt клиента имеет приоритет),
+    #    а не композицию из шаблона — иначе промпт клиента молча терялся.
     background_tasks.add_task(
         process_generation,
         generation_id=generation.id,
         telegram_id=tg_id,
         template_id=template.id,
-        prompt=f"{template.prompt}. {template.description or ''}".strip(),
+        prompt=prompt,
         cost_usd=template.cost_usd,
         ai_provider=template.ai_provider,
     )
@@ -446,6 +485,10 @@ async def process_generation(
             generation.status = "completed"
             generation.video_url = video_url
             generation.result_video_url = video_url  # ссылка для фронтенда
+            # text-to-image модели возвращают картинку — фиксируем тип,
+            # чтобы фронтенд показал <img>, а бот sendPhoto
+            media_type = _detect_media_type(video_url)
+            generation.media_type = media_type
 
             # Атомарный инкремент: параллельные операции не затрут друг друга
             await db.execute(
@@ -474,8 +517,9 @@ async def process_generation(
             sent = await send_video_to_user(
                 telegram_id=telegram_id,
                 video_url=video_url,
-                caption="Ваше видео готово!",
+                caption="Ваше видео готово!" if media_type == "video" else "Ваша картинка готова!",
                 generation_id=generation.id,
+                media_type=media_type,
             )
             if not sent:
                 # Видео есть в БД — фронтенд заберёт его через /api/generations/{id},
@@ -543,6 +587,7 @@ async def my_generations(
             result_video_url=g.result_video_url or g.video_url,
             rating=g.rating,
             error_message=g.error_message,
+            media_type=g.media_type or "video",
             created_at=g.created_at,
         )
         for g, name in result.all()

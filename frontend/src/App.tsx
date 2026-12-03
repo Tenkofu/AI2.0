@@ -124,14 +124,14 @@ export default function App() {
     refreshHistory()
   }, [authState, refreshHistory])
 
-  /** Отправка фото (одного или нескольких) на генерацию */
+  /** Отправка генерации: фото (для фото-шаблонов) или промпт (для текстовых) */
   const handleSubmit = useCallback(
-    async (photos: File[]) => {
+    async (photos: File[], userPrompt?: string) => {
       if (!selected) return
       setSubmitting(true)
       setToast(null)
       try {
-        const res = await generateVideo(selected.id, photos)
+        const res = await generateVideo(selected.id, photos, userPrompt)
         setTaskId(res.task_id)
         setSelected(null)
         setScreen('generating')
@@ -231,18 +231,27 @@ export default function App() {
   // --- Экран результата -----------------------------------------------------
   if (screen === 'result' && result) {
     const ok = result.status === 'completed'
+    const isImage = result.media_type === 'image'
     return (
       <div className="h-full flex flex-col items-center justify-center gap-5 p-8 text-center">
         <div className="text-6xl">{ok ? '🎉' : '😕'}</div>
-        <h2 className="text-xl font-bold">{ok ? 'Видео готово!' : 'Не получилось'}</h2>
+        <h2 className="text-xl font-bold">
+          {ok ? (isImage ? 'Картинка готова!' : 'Видео готово!') : 'Не получилось'}
+        </h2>
         <p className="opacity-70 text-sm">
           {ok
-            ? 'Мы отправили его вам в личные сообщения Telegram.'
+            ? 'Мы отправили результат вам в личные сообщения Telegram.'
             : result.error_message ?? 'Попробуйте ещё раз позже.'}
         </p>
-        {ok && result.video_url && (
+        {ok && result.video_url && (isImage ? (
+          <img
+            src={result.video_url}
+            alt="Результат генерации"
+            className="w-full max-w-xs rounded-xl"
+          />
+        ) : (
           <video src={result.video_url} controls className="w-full max-w-xs rounded-xl" />
-        )}
+        ))}
         <button
           onClick={() => {
             haptic('light')
@@ -413,7 +422,7 @@ export default function App() {
       <Toast message={toast} onDone={() => setToast(null)} />
       {submitting && (
         <p className="fixed bottom-4 inset-x-4 rounded-lg bg-black/70 px-3 py-2 text-sm text-center">
-          Отправляем фото...
+          Отправляем...
         </p>
       )}
     </div>

@@ -44,6 +44,7 @@ export interface GenerationStatus {
   status: 'processing' | 'completed' | 'failed'
   video_url: string | null
   error_message: string | null
+  media_type?: 'video' | 'image'   // text-to-image модели отдают картинку
   created_at: string
 }
 
@@ -55,6 +56,7 @@ export interface GenerationHistory {
   result_video_url: string | null
   rating: number | null
   error_message: string | null
+  media_type?: 'video' | 'image'  // text-to-image модели отдают картинку
   created_at: string
 }
 

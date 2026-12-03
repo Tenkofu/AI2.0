@@ -53,7 +53,7 @@ export default function GeneratingScreen({ taskId, onDone, onBack }: Props) {
         <p className="opacity-70 text-sm leading-relaxed">
           Генерация займет 1–2 минуты.
           <br />
-          Можете закрыть приложение — бот пришлет готовое видео вам в личные сообщения.
+          Можете закрыть приложение — бот пришлет готовый результат вам в личные сообщения.
         </p>
       </div>
 

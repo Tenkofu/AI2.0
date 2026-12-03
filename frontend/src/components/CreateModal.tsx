@@ -3,6 +3,8 @@
  * Динамически рисует нужное число слотов загрузки (template.required_photos,
  * от 1 до 3). Кнопка «Создать» активна, когда все фото загружены
  * и хватает кредитов (price_credits).
+ * Шаблоны с required_photos = 0 (text-to-video / text-to-image модели)
+ * вместо слотов фото показывают обязательный ввод промпта.
  */
 import { useRef, useState } from 'react'
 import { haptic } from '../telegram'
@@ -12,13 +14,15 @@ interface Props {
   template: Template
   credits: number
   onClose: () => void
-  onSubmit: (photos: File[]) => void
+  onSubmit: (photos: File[], userPrompt?: string) => void
   /** Показ всплывающего уведомления на уровне приложения */
   notify?: (message: string) => void
 }
 
 /** Максимальный размер одного фото — 10 МБ (как на бэкенде) */
 const MAX_PHOTO_MB = 10
+/** Максимум символов промпта (лимит Kie.ai для text-to-image моделей) */
+const MAX_PROMPT_LENGTH = 5000
 
 export default function CreateModal({ template, credits, onClose, onSubmit, notify }: Props) {
   // Массив файлов длиной required_photos; null — слот ещё не заполнен
@@ -28,8 +32,13 @@ export default function CreateModal({ template, credits, onClose, onSubmit, noti
   const [previews, setPreviews] = useState<(string | null)[]>(
     Array(template.required_photos).fill(null),
   )
+  // Промпт клиента — обязателен для шаблонов без фото
+  const [userPrompt, setUserPrompt] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
   const activeSlot = useRef<number>(0)
+
+  /** Шаблон без фото: генерация только по текстовому описанию */
+  const promptOnly = template.required_photos === 0
 
   /** Обработка выбора файла для конкретного слота */
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -55,7 +64,9 @@ export default function CreateModal({ template, credits, onClose, onSubmit, noti
 
   const allLoaded = photos.every((p) => p !== null)
   const enoughCredits = credits >= template.price_credits
-  const canSubmit = allLoaded && enoughCredits
+  const canSubmit = promptOnly
+    ? enoughCredits && userPrompt.trim().length > 0
+    : allLoaded && enoughCredits
 
   return (
     <div className="fixed inset-0 z-20 flex items-end sm:items-center justify-center bg-black/70 p-3">
@@ -84,12 +95,32 @@ export default function CreateModal({ template, credits, onClose, onSubmit, noti
           Стоимость: <span className="font-semibold">✨ {template.price_credits}</span>
         </p>
 
-        {/* Памятка для лучшего результата */}
-        <p className="rounded-xl bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-300">
-          💡 Для лучшего результата загрузите чёткие фото при хорошем освещении:
-          лицо целиком, без очков и головных уборов, объект — крупным планом.
-        </p>
+        {/* Памятка для лучшего результата — только для фото-шаблонов */}
+        {!promptOnly && (
+          <p className="rounded-xl bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-300">
+            💡 Для лучшего результата загрузите чёткие фото при хорошем освещении:
+            лицо целиком, без очков и головных уборов, объект — крупным планом.
+          </p>
+        )}
 
+        {/* Шаблоны «только текст»: ввод промпта вместо слотов фото */}
+        {promptOnly ? (
+          <label className="block">
+            <span className="text-xs opacity-60">Промпт — опишите, что нужно сгенерировать</span>
+            <textarea
+              rows={4}
+              value={userPrompt}
+              maxLength={MAX_PROMPT_LENGTH}
+              onChange={(e) => setUserPrompt(e.target.value)}
+              placeholder="Например: неоновый киберпанк-портрет девушки под дождём, крупный план, кинематографичный свет"
+              className="mt-1 w-full rounded-lg bg-white/10 px-3 py-2 text-sm outline-none resize-none"
+            />
+            <span className="mt-1 block text-right text-xs opacity-40">
+              {userPrompt.trim().length}/{MAX_PROMPT_LENGTH}
+            </span>
+          </label>
+        ) : (
+        <>
         {/* Динамические слоты загрузки фото */}
         <div className="space-y-2">
           {photos.map((_, i) => (
@@ -121,6 +152,8 @@ export default function CreateModal({ template, credits, onClose, onSubmit, noti
           className="hidden"
           onChange={handleFileChange}
         />
+        </>
+        )}
 
         {credits < template.price_credits && (
           <p className="text-sm text-amber-400 text-center">
@@ -131,9 +164,12 @@ export default function CreateModal({ template, credits, onClose, onSubmit, noti
         <button
           disabled={!canSubmit}
           onClick={() => {
-            const files = photos.filter((p): p is File => p !== null)
             haptic('medium')
-            onSubmit(files)
+            if (promptOnly) {
+              onSubmit([], userPrompt.trim())
+            } else {
+              onSubmit(photos.filter((p): p is File => p !== null))
+            }
           }}
           className={
             'w-full rounded-xl py-3 font-bold transition ' +
@@ -142,7 +178,7 @@ export default function CreateModal({ template, credits, onClose, onSubmit, noti
               : 'bg-white/10 opacity-50 cursor-not-allowed')
           }
         >
-          Создать видео
+          {promptOnly ? 'Создать' : 'Создать видео'}
         </button>
       </div>
     </div>

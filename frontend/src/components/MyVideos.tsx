@@ -24,6 +24,14 @@ function videoSrc(url: string): string {
   return url.startsWith('http') ? url : `${API_URL}${url}`
 }
 
+/** Имя файла для скачивания: расширение берём из ссылки результата */
+function downloadName(gen: GenerationHistory, isImage: boolean): string {
+  if (!isImage) return `ai_video_${gen.id}.mp4`
+  const m = gen.result_video_url?.match(/\.(jpe?g|png|webp|gif)(?:\?|#|$)/i)
+  const ext = (m?.[1] ?? 'png').toLowerCase()
+  return `ai_image_${gen.id}.${ext === 'jpeg' ? 'jpg' : ext}`
+}
+
 export default function MyVideos({ telegramId, botUsername = '', refreshKey = 0 }: Props) {
   const [items, setItems] = useState<GenerationHistory[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -121,6 +129,7 @@ export default function MyVideos({ telegramId, botUsername = '', refreshKey = 0 
 
       {items.map((gen) => {
         const videoUrl = gen.result_video_url
+        const isImage = gen.media_type === 'image'
         return (
           <div key={gen.id} className="rounded-xl bg-white/5 p-3 space-y-2">
             <div className="flex items-center justify-between">
@@ -156,18 +165,26 @@ export default function MyVideos({ telegramId, botUsername = '', refreshKey = 0 
               <p className="text-xs text-red-300">{gen.error_message ?? 'Генерация не удалась'}</p>
             )}
 
-            {/* Готово: плеер + панель действий */}
+            {/* Готово: плеер/картинка + панель действий */}
             {gen.status === 'completed' && videoUrl && (
               <>
-                <video
-                  src={videoSrc(videoUrl)}
-                  controls
-                  playsInline
-                  className="w-full rounded-lg"
-                />
+                {isImage ? (
+                  <img
+                    src={videoSrc(videoUrl)}
+                    alt={gen.template_name ?? 'Результат генерации'}
+                    className="w-full rounded-lg"
+                  />
+                ) : (
+                  <video
+                    src={videoSrc(videoUrl)}
+                    controls
+                    playsInline
+                    className="w-full rounded-lg"
+                  />
+                )}
                 <div className="flex gap-2">
                   <button
-                    onClick={() => download(videoUrl, `ai_video_${gen.id}.mp4`)}
+                    onClick={() => download(videoUrl, downloadName(gen, isImage))}
                     className="flex-1 rounded-lg bg-white/10 py-2 text-xs font-semibold active:scale-95 transition"
                   >
                     Скачать в галерею

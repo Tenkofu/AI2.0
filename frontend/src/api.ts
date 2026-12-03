@@ -80,15 +80,20 @@ export async function fetchTemplates(): Promise<Template[]> {
 /**
  * POST /api/generate — фото (одно или несколько) на генерацию.
  * Все файлы добавляются в FormData под одним именем 'photo' —
- * так их ждёт FastAPI (list[UploadFile] = File(...)).
+ * так их ждёт FastAPI (list[UploadFile]).
+ * userPrompt — промпт клиента для шаблонов без фото (required_photos = 0);
+ * для фото-шаблонов не отправляется.
  */
 export async function generateVideo(
   templateId: number,
   photos: File[],
+  userPrompt?: string,
 ): Promise<GenerateResponse> {
   const form = new FormData()
   form.append('template_id', String(templateId))
   for (const photo of photos) form.append('photo', photo)
+  const prompt = (userPrompt ?? '').trim()
+  if (prompt) form.append('user_prompt', prompt)
 
   const res = await fetch(`${API_URL}/api/generate`, {
     method: 'POST',

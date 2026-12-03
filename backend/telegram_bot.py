@@ -23,23 +23,26 @@ async def send_video_to_user(
     video_url: str,
     caption: str = "Ваше видео готово!",
     generation_id: int | None = None,
+    media_type: str = "video",
 ) -> bool:
     """
-    Отправляет готовый ролик в личные сообщения пользователю.
+    Отправляет готовый ролик или картинку в личные сообщения пользователю.
 
     К сообщению прикрепляется InlineKeyboardMarkup:
       - «Поделиться с другом» — t.me/share/url с текстом и ссылкой на бота;
       - кнопки быстрой оценки (callback rate:<generation_id>:<1..5>), а также
         «Оценить в приложении» (открывает Mini App для оценки 0..10).
 
-    Использует простой HTTP-вызов метода sendVideo (aiogram не обязателен).
-    Telegram умеет отправлять видео по URL: передаём ссылку в параметре 'video'.
+    Использует простые HTTP-вызовы Bot API (aiogram не обязателен):
+      media_type == 'image' -> sendPhoto, иначе sendVideo.
+    Telegram умеет отправлять медиа по URL: передаём ссылку как есть.
 
     Args:
         telegram_id:   ID чата с пользователем (совпадает с его telegram_id).
-        video_url:     публичная ссылка на mp4-файл.
-        caption:       подпись под видео.
+        video_url:     публичная ссылка на mp4-файл или картинку.
+        caption:       подпись под медиа.
         generation_id: ID генерации — нужен для кнопок оценки.
+        media_type:    'video' (по умолчанию) или 'image'.
 
     Returns:
         True, если Telegram принял сообщение; False при любой ошибке
@@ -77,12 +80,14 @@ async def send_video_to_user(
         )
 
     try:
+        method = "sendPhoto" if media_type == "image" else "sendVideo"
+        media_field = "photo" if media_type == "image" else "video"
         async with httpx.AsyncClient(timeout=30) as client:
             response = await client.post(
-                f"{TELEGRAM_API_URL}/bot{settings.TELEGRAM_BOT_TOKEN}/sendVideo",
+                f"{TELEGRAM_API_URL}/bot{settings.TELEGRAM_BOT_TOKEN}/{method}",
                 json={
                     "chat_id": telegram_id,
-                    "video": video_url,   # Telegram скачает видео по ссылке сам
+                    media_field: video_url,  # Telegram скачает медиа по ссылке сам
                     "caption": caption,
                     "reply_markup": keyboard,
                 },
@@ -91,11 +96,11 @@ async def send_video_to_user(
             if not data.get("ok"):
                 # Частая причина: пользователь не нажал Start у бота —
                 # бот не может писать первым.
-                logger.error("sendVideo отклонён Telegram: %s", data)
+                logger.error("%s отклонён Telegram: %s", method, data)
                 return False
             return True
     except Exception:
-        logger.exception("Ошибка при отправке видео в Telegram")
+        logger.exception("Ошибка при отправке медиа в Telegram")
         return False
 
 
