@@ -217,6 +217,11 @@ export default function TemplatesTab() {
           </div>
           <p className="text-xs opacity-60">
             {t.ai_provider}
+            {t.is_system && (
+              <span className="mx-1.5 inline-block rounded-full bg-fuchsia-500/20 px-2 py-0.5 text-[10px] font-semibold text-fuchsia-300">
+                системный (меню «ИИ»)
+              </span>
+            )}
             {keyModeBadge(t.api_key) && (
               <span
                 className={

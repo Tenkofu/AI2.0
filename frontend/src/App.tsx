@@ -12,14 +12,15 @@ import GeneratingScreen from './components/GeneratingScreen'
 import TopUpModal from './components/TopUpModal'
 import Toast from './components/Toast'
 import MyVideos from './components/MyVideos'
+import AIModelsTab from './components/AIModelsTab'
 import AdminPanel from './components/admin/AdminPanel'
 import TelegramOnlyScreen from './components/TelegramOnlyScreen'
 import { fetchMe, fetchMyGenerations, fetchTemplates, generateVideo } from './api'
 import { haptic, hapticSelection, initTelegram, waitForTelegramInitData } from './telegram'
-import type { GenerationHistory, GenerationStatus, Me, Template } from './types'
+import type { AiModel, GenerationHistory, GenerationStatus, Me, Template } from './types'
 
 type Screen = 'gallery' | 'generating' | 'result' | 'admin'
-type Tab = 'trends' | 'my'
+type Tab = 'trends' | 'ai' | 'my'
 /**
  * Готовность Telegram SDK: 'pending' — ждём initData (Telegram Desktop/Web
  * заполняет его с задержкой); 'ready' — подписанный initData получен, можно
@@ -57,6 +58,8 @@ export default function App() {
   const [me, setMe] = useState<Me | null>(null)
   const [screen, setScreen] = useState<Screen>('gallery')
   const [selected, setSelected] = useState<Template | null>(null)
+  /** Выбранная модель ИИ для прямого использования (вкладка «ИИ») */
+  const [selectedAi, setSelectedAi] = useState<AiModel | null>(null)
   const [showTopUp, setShowTopUp] = useState(false)
   const [taskId, setTaskId] = useState<string | null>(null)
   const [result, setResult] = useState<GenerationStatus | null>(null)
@@ -124,16 +127,20 @@ export default function App() {
     refreshHistory()
   }, [authState, refreshHistory])
 
-  /** Отправка генерации: фото (для фото-шаблонов) или промпт (для текстовых) */
+  /** Отправка генерации: фото (для фото-моделей) или промпт (для текстовых).
+   *  Источник — выбранный трендовый шаблон ИЛИ модель ИИ из вкладки «ИИ». */
   const handleSubmit = useCallback(
     async (photos: File[], userPrompt?: string) => {
-      if (!selected) return
+      if (!selected && !selectedAi) return
       setSubmitting(true)
       setToast(null)
       try {
-        const res = await generateVideo(selected.id, photos, userPrompt)
+        const res = selectedAi
+          ? await generateVideo(null, photos, userPrompt, selectedAi.model_id)
+          : await generateVideo(selected!.id, photos, userPrompt)
         setTaskId(res.task_id)
         setSelected(null)
+        setSelectedAi(null)
         setScreen('generating')
       } catch (e) {
         const msg = e instanceof Error ? e.message : 'Неизвестная ошибка'
@@ -143,7 +150,7 @@ export default function App() {
         refreshHistory() // обновить бейджик «генерируется»
       }
     },
-    [selected, refreshHistory],
+    [selected, selectedAi, refreshHistory],
   )
 
   /** Генерация завершилась */
@@ -285,10 +292,11 @@ export default function App() {
           </p>
         )}
 
-        {/* Навигация: Тренды / Мои видео (с бейджем, если что-то генерируется) */}
+        {/* Навигация: Тренды / ИИ / Мои видео (с бейджем, если что-то генерируется) */}
         <div className="mt-4 flex rounded-xl bg-white/5 p-1">
           {([
             ['trends', 'Тренды'],
+            ['ai', 'ИИ'],
             ['my', 'Мои видео'],
           ] as const).map(([key, label]) => {
             const processingCount = history.filter((h) => h.status === 'processing').length
@@ -398,6 +406,8 @@ export default function App() {
               })}
             </div>
           </>
+        ) : tab === 'ai' ? (
+          <AIModelsTab onSelect={(m) => setSelectedAi(m)} />
         ) : (
           <MyVideos telegramId={me?.telegram_id ?? 0} botUsername={me?.bot_username ?? ''} refreshKey={history.length} />
         )}
@@ -409,6 +419,33 @@ export default function App() {
           template={selected}
           credits={credits}
           onClose={() => setSelected(null)}
+          onSubmit={handleSubmit}
+          notify={(msg) => {
+            setToast(msg)
+            haptic('heavy')
+          }}
+        />
+      )}
+      {selectedAi && (
+        <CreateModal
+          // Псевдо-шаблон из данных каталога ИИ: CreateModal работает
+          // одинаково и с трендовым шаблоном, и с прямой моделью.
+          template={{
+            id: -1,
+            name: selectedAi.name,
+            description: selectedAi.description,
+            preview_url: null,
+            source_video_url: null,
+            reference_video_url: null,
+            prompt: '',
+            required_photos: selectedAi.required_photos,
+            price_credits: selectedAi.price_credits,
+            avg_rating: null,
+            ratings_count: 0,
+            generations_count: 0,
+          }}
+          credits={credits}
+          onClose={() => setSelectedAi(null)}
           onSubmit={handleSubmit}
           notify={(msg) => {
             setToast(msg)

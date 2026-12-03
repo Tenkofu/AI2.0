@@ -90,6 +90,11 @@ class Template(Base):
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)              # себестоимость генерации, $
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
+    # Системный шаблон для ПРЯМОГО использования ИИ (меню «ИИ» на фронтенде):
+    # создаётся автоматически при первой генерации по model_id, в галерее
+    # трендов (/api/templates) не показывается. Цена можно менять в админке.
+    is_system: Mapped[bool] = mapped_column(Boolean, default=False)
+
     generations: Mapped[list["Generation"]] = relationship(back_populates="template")
 
 

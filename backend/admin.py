@@ -301,6 +301,7 @@ def _template_to_admin(t: Template) -> dict:
         "reference_video_url": t.reference_video_url, "ai_provider": t.ai_provider,
         "api_key": _mask_key(t.api_key), "required_photos": t.required_photos,
         "price_credits": t.price_credits, "cost_usd": t.cost_usd, "is_active": t.is_active,
+        "is_system": bool(t.is_system),
     }
     return data
 

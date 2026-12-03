@@ -10,6 +10,7 @@
  *   Вне Telegram (заглушка вместо приложения) запросы не отправляются.
  */
 import type {
+  AiModel,
   ErrorEntry,
   FinanceResponse,
   GenerateResponse,
@@ -77,20 +78,34 @@ export async function fetchTemplates(): Promise<Template[]> {
   return res.json()
 }
 
+/** GET /api/ai-models — каталог ИИ для прямого использования (вкладка «ИИ») */
+export async function fetchAiModels(): Promise<AiModel[]> {
+  const res = await fetch(`${API_URL}/api/ai-models`)
+  if (!res.ok) return parseError(res)
+  return res.json()
+}
+
 /**
- * POST /api/generate — фото (одно или несколько) на генерацию.
+ * POST /api/generate — запуск генерации.
+ * Либо по трендовому шаблону (templateId), либо напрямую по модели ИИ
+ * (aiModelId — ID из /api/ai-models, тогда templateId игнорируется).
  * Все файлы добавляются в FormData под одним именем 'photo' —
  * так их ждёт FastAPI (list[UploadFile]).
- * userPrompt — промпт клиента для шаблонов без фото (required_photos = 0);
- * для фото-шаблонов не отправляется.
+ * userPrompt — промпт клиента для моделей без фото (required_photos = 0);
+ * для фото-моделей не отправляется.
  */
 export async function generateVideo(
-  templateId: number,
+  templateId: number | null,
   photos: File[],
   userPrompt?: string,
+  aiModelId?: string,
 ): Promise<GenerateResponse> {
   const form = new FormData()
-  form.append('template_id', String(templateId))
+  if (aiModelId) {
+    form.append('model_id', aiModelId)
+  } else {
+    form.append('template_id', String(templateId))
+  }
   for (const photo of photos) form.append('photo', photo)
   const prompt = (userPrompt ?? '').trim()
   if (prompt) form.append('user_prompt', prompt)

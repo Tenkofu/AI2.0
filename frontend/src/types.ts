@@ -78,10 +78,21 @@ export interface TemplateAdmin {
   price_credits: number
   cost_usd: number
   is_active: boolean
+  is_system: boolean          // системный шаблон меню «ИИ» (не тренд)
   avg_rating: number | null   // средняя оценка пользователей 0..10
   ratings_count: number       // сколько оценок поставлено
   total_generations: number   // всего запусков шаблона
   is_low_quality: boolean     // >=3 оценок и средняя < 6.0
+}
+
+// GET /api/ai-models — модель ИИ для прямого использования (вкладка «ИИ»)
+export interface AiModel {
+  model_id: string            // ID модели Kie.ai (fal_model_id)
+  name: string
+  description: string
+  kind: 'video' | 'image'     // тип результата генерации
+  required_photos: number     // 0 — генерация только по промпту
+  price_credits: number
 }
 
 // POST/PUT /api/admin/templates — все поля необязательны

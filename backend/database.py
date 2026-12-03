@@ -73,6 +73,7 @@ NEW_COLUMNS: dict[str, dict[str, str]] = {
         "reference_video_url": "VARCHAR(1024)",
         "required_photos": "INTEGER DEFAULT 1",
         "price_credits": "INTEGER DEFAULT 1",
+        "is_system": "BOOLEAN DEFAULT FALSE",
         "cost_usd": "FLOAT DEFAULT 0.0",
         # prompt и is_active уже существовали в прошлой версии схемы
     },

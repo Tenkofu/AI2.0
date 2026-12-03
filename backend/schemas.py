@@ -119,6 +119,7 @@ class TemplateAdmin(BaseModel):
     price_credits: int
     cost_usd: float
     is_active: bool
+    is_system: bool = False           # системный шаблон меню «ИИ» (не тренд)
     avg_rating: float | None = None   # средняя оценка пользователей 0..10 (None — нет оценок)
     ratings_count: int = 0            # сколько оценок поставлено
     total_generations: int = 0        # сколько раз шаблон запускали
@@ -141,6 +142,16 @@ class TemplateUpsert(BaseModel):
     price_credits: int | None = None
     cost_usd: float | None = None
     is_active: bool | None = None
+
+
+class AiModelResponse(BaseModel):
+    """GET /api/ai-models — модель ИИ для прямого использования (меню «ИИ»)."""
+    model_id: str                     # ID модели Kie.ai (fal_model_id)
+    name: str
+    description: str
+    kind: str                         # 'video' | 'image' — тип результата
+    required_photos: int              # 0 — генерация только по промпту
+    price_credits: int                # цена генерации в кредитах
 
 
 class LedgerEntry(BaseModel):

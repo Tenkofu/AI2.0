@@ -35,6 +35,7 @@ from config import settings
 from database import SessionLocal, get_db, init_db
 from models import AiLedger, Generation, ReferenceFile, Template, User
 from schemas import (
+    AiModelResponse,
     GenerationHistoryResponse,
     GenerationResponse,
     MeResponse,
@@ -56,6 +57,24 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 STATIC_DIR = Path("static")                 # статика: референс-видео шаблонов и т.п.
 REFERENCE_DIR = STATIC_DIR / "references"
 REFERENCE_DIR.mkdir(parents=True, exist_ok=True)
+
+# ---------------------------------------------------------------------------
+# Каталог ИИ для ПРЯМОГО использования (меню «ИИ» на фронтенде, GET /api/ai-models).
+# Ключ — ID модели Kie.ai; при генерации по model_id под неё автоматически
+# создаётся СИСТЕМНЫЙ шаблон (is_system=True, скрыт из галереи трендов),
+# а цена берётся из этого системного шаблона (админ может поменять в админке).
+# Чтобы добавить модель в меню «ИИ» — допишите запись сюда.
+DIRECT_AI_MODELS: dict[str, dict] = {
+    "minimax-h3/text-to-image": {
+        "name": "MiniMax H3",
+        "description": "Генерация изображения из текста: опишите, что нужно — модель нарисует",
+        "kind": "image",
+        "required_photos": 0,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "MiniMax",
+    },
+}
 
 
 # ---------------------------------------------------------------------------
@@ -222,9 +241,15 @@ async def list_templates(db: AsyncSession = Depends(get_db)):
       avg_rating        — средняя оценка 0..10 (None, если оценок нет)
       ratings_count     — число оценок
       generations_count — сколько раз шаблон запускали
+    Системные шаблоны меню «ИИ» (is_system=True) в галерее не показываются.
     """
     templates = (
-        await db.execute(select(Template).where(Template.is_active == True))  # noqa: E712
+        await db.execute(
+            select(Template).where(
+                Template.is_active == True,  # noqa: E712
+                Template.is_system == False,  # noqa: E712
+            )
+        )
     ).scalars().all()
 
     # Средний рейтинг и число оценок одним GROUP BY-запросом
@@ -265,6 +290,41 @@ async def list_templates(db: AsyncSession = Depends(get_db)):
 
 
 # ---------------------------------------------------------------------------
+# GET /api/ai-models — каталог ИИ для прямого использования (меню «ИИ»)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/ai-models", response_model=list[AiModelResponse])
+async def list_ai_models(db: AsyncSession = Depends(get_db)):
+    """
+    Модели, доступные для генерации БЕЗ трендового шаблона (вкладка «ИИ»).
+    Цена берётся из системного шаблона модели, если он уже создан
+    (админ мог поменять цену в админке), иначе — из DIRECT_AI_MODELS.
+    """
+    system_prices = {
+        t.fal_model_id: t.price_credits
+        for t in (
+            await db.execute(
+                select(Template).where(
+                    Template.is_system == True,  # noqa: E712
+                    Template.fal_model_id.in_(DIRECT_AI_MODELS.keys()),
+                )
+            )
+        ).scalars().all()
+    }
+    return [
+        AiModelResponse(
+            model_id=model_id,
+            name=info["name"],
+            description=info["description"],
+            kind=info["kind"],
+            required_photos=info["required_photos"],
+            price_credits=system_prices.get(model_id, info["price_credits"]),
+        )
+        for model_id, info in DIRECT_AI_MODELS.items()
+    ]
+
+
+# ---------------------------------------------------------------------------
 # POST /api/generate — загрузка фото и запуск генерации
 # ---------------------------------------------------------------------------
 
@@ -272,14 +332,21 @@ async def list_templates(db: AsyncSession = Depends(get_db)):
 async def generate(
     background_tasks: BackgroundTasks,
     user: User = Depends(get_current_user),
-    template_id: int = Form(...),
+    template_id: int | None = Form(None),  # трендовый шаблон (галерея «Тренды»)
+    model_id: str | None = Form(None),     # прямое использование ИИ (меню «ИИ»)
     photos: list[UploadFile] | None = File(None, alias="photo"),  # 0-3 фото, поле 'photo'
     user_prompt: str | None = Form(None),  # промпт клиента (обязателен для шаблонов без фото)
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Принимает template_id, фото пользователя (если модель работает с фото)
-    и промпт клиента (обязателен для шаблонов без фото, required_photos=0).
+    Запуск генерации одним из двух способов:
+      - template_id — повтор трендового шаблона (галерея «Тренды»);
+      - model_id    — прямое использование ИИ из меню «ИИ» (ID из
+        /api/ai-models, напр. 'minimax-h3/text-to-image'). Под модель
+        автоматически создаётся/переиспользуется системный шаблон.
+
+    Вместе с ними приходят фото пользователя (если модель работает с фото)
+    и промпт клиента (обязателен для моделей без фото, required_photos=0).
 
     Авторизация: заголовок X-Telegram-Init-Data с подписанным initData
     (зависимость get_current_user: проверка подписи, поиск/создание
@@ -313,12 +380,51 @@ async def generate(
     if active is not None:
         raise HTTPException(status_code=429, detail="Дождитесь завершения текущей генерации")
 
-    # 3. Шаблон
-    template = (
-        await db.execute(select(Template).where(Template.id == template_id))
-    ).scalar_one_or_none()
-    if template is None:
-        raise HTTPException(status_code=404, detail="Шаблон не найден")
+    # 3. Шаблон: трендовый по id ИЛИ системный шаблон модели ИИ.
+    #    Для model_id шаблон создаётся при первом запуске и переиспользуется
+    #    дальше (в т.ч. чтобы админ мог менять его цену в админке).
+    if template_id is None and model_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Не указано, что генерировать: template_id или model_id",
+        )
+    if model_id is not None:
+        model_id = model_id.strip()
+        if model_id not in DIRECT_AI_MODELS:
+            raise HTTPException(
+                status_code=400,
+                detail="Эта модель недоступна для прямого использования",
+            )
+        template = (
+            await db.execute(
+                select(Template).where(
+                    Template.is_system == True,  # noqa: E712
+                    Template.fal_model_id == model_id,
+                )
+            )
+        ).scalars().first()
+        if template is None:
+            info = DIRECT_AI_MODELS[model_id]
+            template = Template(
+                name=info["name"],
+                description=info["description"],
+                fal_model_id=model_id,
+                prompt="",
+                required_photos=info["required_photos"],
+                price_credits=info["price_credits"],
+                cost_usd=info.get("cost_usd", 0.0),
+                ai_provider=info.get("ai_provider", "Kie.ai"),
+                is_active=True,
+                is_system=True,
+            )
+            db.add(template)
+            await db.flush()  # нужен template.id; commit — вместе с генерацией ниже
+    else:
+        template = (
+            await db.execute(select(Template).where(Template.id == template_id))
+        ).scalar_one_or_none()
+        if template is None:
+            raise HTTPException(status_code=404, detail="Шаблон не найден")
 
     # 4. Промпт: приоритет у введённого клиентом (шаблоны «только текст»),
     #    иначе — промпт и описание шаблона, как раньше
