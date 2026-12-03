@@ -25,6 +25,32 @@ const EMPTY: TemplateUpsert = {
   reference_video_url: '', required_photos: 1, price_credits: 1, cost_usd: 0, is_active: true,
 }
 
+/**
+ * Модели Kie.ai, которые умеет бэкенд (см. DEFAULT_MODEL_ID и ветки
+ * _build_task_input в ai_service.py). Пункт «Другая модель» включает
+ * текстовое поле для произвольного ID из документации Kie.ai.
+ */
+const KIE_MODEL_OPTIONS: { id: string; label: string; hint: string }[] = [
+  {
+    id: 'kling-2.6/image-to-video',
+    label: 'Kling 2.6 — фото → видео (по умолчанию)',
+    hint: 'Одно фото: персонаж или объект «оживает» по промпту. Пустое поле = эта модель.',
+  },
+  {
+    id: 'kling-3.0/video',
+    label: 'Kling 3.0 — 1–3 фото (элементы сцены)',
+    hint: 'До 3 фото: именованные элементы (человек, машина...) в одном видео.',
+  },
+  {
+    id: 'kling-2.6/motion-control',
+    label: 'Kling 2.6 — Motion Control (по референс-видео)',
+    hint: 'Повторяет движение из референс-видео тренда. Нужен загруженный референс.',
+  },
+]
+
+/** Значение пункта «своя модель» в выпадающем меню */
+const CUSTOM_MODEL = '__custom__'
+
 export default function TemplatesTab() {
   const [templates, setTemplates] = useState<TemplateAdmin[]>([])
   const [editing, setEditing] = useState<TemplateAdmin | null>(null)
@@ -32,6 +58,8 @@ export default function TemplatesTab() {
   const [showForm, setShowForm] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [uploadingVideo, setUploadingVideo] = useState(false)
+  /** «Другая модель»: показываем текстовое поле вместо выпадающего списка */
+  const [customModel, setCustomModel] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -49,6 +77,11 @@ export default function TemplatesTab() {
   function openForm(t?: TemplateAdmin) {
     if (t) {
       setEditing(t)
+      // ID нет в списке известных моделей -> сразу режим «Другая модель»
+      setCustomModel(
+        Boolean(t.fal_model_id) &&
+        !KIE_MODEL_OPTIONS.some((m) => m.id === t.fal_model_id),
+      )
       setForm({
         name: t.name, description: t.description, ai_provider: t.ai_provider,
         fal_model_id: t.fal_model_id,
@@ -60,6 +93,7 @@ export default function TemplatesTab() {
     } else {
       setEditing(null)
       setForm(EMPTY)
+      setCustomModel(false)
     }
     setShowForm(true)
   }
@@ -216,20 +250,49 @@ export default function TemplatesTab() {
               </label>
             ))}
 
-            {/* ID модели Kie.ai: пусто -> kling-2.6/image-to-video на бэкенде */}
+            {/* Модель Kie.ai: выпадающий список известных моделей бэкенда;
+                «Другая модель» открывает текстовое поле для произвольного ID */}
             <label className="block">
-              <span className="text-xs opacity-60">ID модели Kie.ai (необязательно)</span>
-              <input
-                type="text"
-                value={form.fal_model_id ?? ''}
-                onChange={(e) => setForm({ ...form, fal_model_id: e.target.value })}
-                placeholder="kling-2.6/image-to-video"
-                className="mt-1 w-full rounded-lg bg-white/10 px-3 py-2 text-sm outline-none"
-              />
-              <span className="mt-1 block text-xs opacity-40">
-                kling-2.6/image-to-video — по 1 фото · kling-3.0/video — 1–3 фото объекта ·
-                kling-2.6/motion-control — по референс-видео. Пусто = kling-2.6/image-to-video
-              </span>
+              <span className="text-xs opacity-60">Модель Kie.ai</span>
+              <select
+                value={
+                  customModel
+                    ? CUSTOM_MODEL
+                    : form.fal_model_id || KIE_MODEL_OPTIONS[0].id
+                }
+                onChange={(e) => {
+                  const v = e.target.value
+                  if (v === CUSTOM_MODEL) {
+                    setCustomModel(true)
+                  } else {
+                    setCustomModel(false)
+                    setForm({ ...form, fal_model_id: v })
+                  }
+                }}
+                className="mt-1 w-full rounded-lg bg-white/10 px-2 py-2 text-sm outline-none"
+              >
+                {KIE_MODEL_OPTIONS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+                <option value={CUSTOM_MODEL}>Другая модель — ввести ID вручную</option>
+              </select>
+              {customModel ? (
+                <input
+                  type="text"
+                  value={form.fal_model_id ?? ''}
+                  onChange={(e) => setForm({ ...form, fal_model_id: e.target.value })}
+                  placeholder="точный ID модели из документации Kie.ai"
+                  className="mt-1 w-full rounded-lg bg-white/10 px-3 py-2 text-sm outline-none"
+                />
+              ) : (
+                <span className="mt-1 block text-xs opacity-40">
+                  {KIE_MODEL_OPTIONS.find(
+                    (m) => m.id === (form.fal_model_id ?? ''),
+                  )?.hint ?? KIE_MODEL_OPTIONS[0].hint}
+                </span>
+              )}
             </label>
 
             {/* API-ключ необязателен: пусто -> общий KIE_API_KEY из .env; "mock" -> тестовый режим */}
