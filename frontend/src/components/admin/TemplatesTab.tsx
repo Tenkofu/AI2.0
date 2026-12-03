@@ -10,9 +10,6 @@ import { createTemplate, deleteTemplate, fetchAdminTemplates, updateTemplate, up
 import { haptic } from '../../telegram'
 import type { TemplateAdmin, TemplateUpsert } from '../../types'
 
-interface Props {
-  telegramId: number
-}
 
 /** Бейдж режима ключа для списка шаблонов: mock / общий Kie.ai; у своего ключа бейджа нет */
 function keyModeBadge(apiKey: string | null): { label: string; className: string } | null {
@@ -28,7 +25,7 @@ const EMPTY: TemplateUpsert = {
   reference_video_url: '', required_photos: 1, price_credits: 1, cost_usd: 0, is_active: true,
 }
 
-export default function TemplatesTab({ telegramId }: Props) {
+export default function TemplatesTab() {
   const [templates, setTemplates] = useState<TemplateAdmin[]>([])
   const [editing, setEditing] = useState<TemplateAdmin | null>(null)
   const [form, setForm] = useState<TemplateUpsert>(EMPTY)
@@ -38,11 +35,11 @@ export default function TemplatesTab({ telegramId }: Props) {
 
   const load = useCallback(async () => {
     try {
-      setTemplates(await fetchAdminTemplates(telegramId))
+      setTemplates(await fetchAdminTemplates())
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ошибка загрузки')
     }
-  }, [telegramId])
+  }, [])
 
   useEffect(() => {
     load()
@@ -77,7 +74,7 @@ export default function TemplatesTab({ telegramId }: Props) {
     setUploadingVideo(true)
     setError(null)
     try {
-      const url = await uploadVideo(telegramId, file)
+      const url = await uploadVideo(file)
       setForm((f) => ({ ...f, reference_video_url: url }))
       haptic('success' as never)
     } catch (err) {
@@ -93,8 +90,8 @@ export default function TemplatesTab({ telegramId }: Props) {
     try {
       const body: TemplateUpsert = { ...form }
       if (body.api_key?.includes('***')) delete body.api_key
-      if (editing) await updateTemplate(telegramId, editing.id, body)
-      else await createTemplate(telegramId, body)
+      if (editing) await updateTemplate(editing.id, body)
+      else await createTemplate(body)
       setShowForm(false)
       haptic('success' as never)
       await load()
@@ -106,7 +103,7 @@ export default function TemplatesTab({ telegramId }: Props) {
   async function remove(t: TemplateAdmin) {
     if (!confirm(`Удалить шаблон «${t.name}»?`)) return
     try {
-      await deleteTemplate(telegramId, t.id)
+      await deleteTemplate(t.id)
       await load()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ошибка удаления')
@@ -115,7 +112,7 @@ export default function TemplatesTab({ telegramId }: Props) {
 
   async function toggleActive(t: TemplateAdmin) {
     try {
-      await updateTemplate(telegramId, t.id, { is_active: !t.is_active })
+      await updateTemplate(t.id, { is_active: !t.is_active })
       await load()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ошибка')

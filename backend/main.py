@@ -21,17 +21,16 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select, update
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import admin as admin_router_module
 import ai_service
 from admin import get_maintenance_mode
-from auth import resolve_user_id
+from auth import get_current_user, get_current_user_or_bot
 from config import settings
 from database import SessionLocal, get_db, init_db
 from models import AiLedger, Generation, Template, User
@@ -40,12 +39,8 @@ from schemas import (
     GenerationResponse,
     MeResponse,
     RateRequest,
-    TelegramAuthRequest,
     TemplateResponse,
-    TokenResponse,
-    UserResponse,
 )
-from telegram_bot import create_session_token, send_video_to_user, validate_init_data, verify_session_token
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -177,84 +172,11 @@ app.include_router(admin_router_module.router)
 
 
 # ---------------------------------------------------------------------------
-# Вспомогательная функция: найти или создать пользователя по telegram_id
-# ---------------------------------------------------------------------------
-
-async def get_or_create_user(
-    db: AsyncSession,
-    telegram_id: int,
-    referrer_id: int | None = None,
-) -> User:
-    """
-    Возвращает пользователя из БД; при первом визите создаёт со стартовым балансом.
-
-    Реферальная система: если пользователь НОВЫЙ и передан referrer_id
-    (из deep link /start ref_<id> или start_param Mini App), то:
-      - ID пригласившего записывается в user.referred_by;
-      - у пригласившего увеличивается referrals_count;
-      - если REFERRAL_BONUS_CREDITS > 0 в .env — оба получают бонус.
-    Проверки: пригласивший существует и не совпадает с новичком.
-    """
-    user = (
-        await db.execute(select(User).where(User.telegram_id == telegram_id))
-    ).scalar_one_or_none()
-
-    if user is None:
-        user = User(telegram_id=telegram_id, credits=settings.STARTING_CREDITS)
-
-        # --- Обработка реферального перехода ---------------------------
-        if referrer_id is not None and referrer_id != telegram_id:
-            referrer = (
-                await db.execute(select(User).where(User.telegram_id == referrer_id))
-            ).scalar_one_or_none()
-            if referrer is not None:
-                user.referred_by = referrer.telegram_id
-                bonus = settings.REFERRAL_BONUS_CREDITS
-                # Атомарные инкременты: параллельные переходы не затрут друг друга
-                if bonus > 0:
-                    await db.execute(
-                        update(User)
-                        .where(User.id == referrer.id)
-                        .values(
-                            referrals_count=User.referrals_count + 1,
-                            credits=User.credits + bonus,
-                        )
-                    )
-                    user.credits += bonus
-                else:
-                    await db.execute(
-                        update(User)
-                        .where(User.id == referrer.id)
-                        .values(referrals_count=User.referrals_count + 1)
-                    )
-                logger.info(
-                    "Реферальный переход: %s пригласил %s (бонус %s кредитов)",
-                    referrer.telegram_id, telegram_id, bonus,
-                )
-            else:
-                logger.warning("Реферер %s не найден — переход без бонуса", referrer_id)
-
-        db.add(user)
-        try:
-            await db.commit()
-        except IntegrityError:
-            # Гонка: параллельный запрос успел создать этого пользователя раньше.
-            # Откатываем транзакцию целиком (вместе с бонусами) и работаем с ним.
-            await db.rollback()
-            user = (
-                await db.execute(select(User).where(User.telegram_id == telegram_id))
-            ).scalar_one()
-        else:
-            await db.refresh(user)
-            logger.info("Новый пользователь: telegram_id=%s", telegram_id)
-
-    return user
-
-
-# ---------------------------------------------------------------------------
-# Авторизация вынесена в auth.py: resolve_user_id проверяет подписанный
-# initData, сессионный токен из POST /api/auth, internal-токен бота,
-# и только в dev-режиме (ALLOW_UNSAFE_AUTH=True) — голый telegram_id.
+# Авторизация: все клиентские эндпоинты принимают подписанный initData
+# Telegram в заголовке X-Telegram-Init-Data. Зависимость get_current_user
+# (auth.py) проверяет HMAC-подпись, находит/создаёт пользователя в БД
+# и возвращает 403 для забаненных. Голый telegram_id из query/form больше
+# нигде не принимается.
 # ---------------------------------------------------------------------------
 
 MAX_PHOTO_BYTES = 10 * 1024 * 1024  # 10 МБ на одно фото
@@ -275,30 +197,6 @@ def _sniff_image_ext(header: bytes) -> str | None:
     if header.startswith(b"RIFF") and header[8:12] == b"WEBP":
         return ".webp"
     return None
-
-
-# ---------------------------------------------------------------------------
-# POST /api/auth — обмен подписанного initData на сессионный токен
-# ---------------------------------------------------------------------------
-
-@app.post("/api/auth", response_model=TokenResponse)
-async def auth(body: TelegramAuthRequest, db: AsyncSession = Depends(get_db)):
-    """
-    Фронтенд вызывает один раз при открытии Mini App: присылает строку
-    Telegram.WebApp.initData, сервер проверяет HMAC-подпись и выдаёт
-    сессионный токен. Дальше все запросы идут с заголовком
-    'Authorization: token <token>'.
-    """
-    try:
-        user_data = validate_init_data(body.init_data)
-    except Exception as exc:
-        raise HTTPException(status_code=401, detail=f"Неверная авторизация: {exc}") from exc
-
-    user = await get_or_create_user(db, user_data.telegram_id)
-    return TokenResponse(
-        token=create_session_token(user.telegram_id),
-        user=UserResponse.model_validate(user),
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -361,9 +259,8 @@ async def list_templates(db: AsyncSession = Depends(get_db)):
 
 @app.post("/api/generate")
 async def generate(
-    request: Request,
     background_tasks: BackgroundTasks,
-    telegram_id: int | None = Form(None),
+    user: User = Depends(get_current_user),
     template_id: int = Form(...),
     photos: list[UploadFile] = File(..., alias="photo"),  # 1-3 фото, поле 'photo' в FormData
     db: AsyncSession = Depends(get_db),
@@ -371,34 +268,26 @@ async def generate(
     """
     Принимает template_id и фото пользователя (одно или несколько).
 
-    Авторизация: предпочтительно заголовок 'Authorization: init <initData>'
-    или 'Authorization: token <...>'; голый telegram_id принимается только
-    в режиме разработки (ALLOW_UNSAFE_AUTH=True).
+    Авторизация: заголовок X-Telegram-Init-Data с подписанным initData
+    (зависимость get_current_user: проверка подписи, поиск/создание
+    пользователя, 401/403 для неавторизованных и забаненных).
 
     Возвращает СРАЗУ, не дожидаясь генерации:
         {"status": "processing", "task_id": "<id генерации>"}
 
-    Проверки перед запуском: авторизация, бан, техработы (админ проходит всегда),
+    Проверки перед запуском: авторизация, техработы (админ проходит всегда),
     баланс >= цены шаблона, количество фото = template.required_photos,
     MIME-тип и размер каждого фото (<= 10 МБ), отсутствие активной генерации.
     Кредиты списываются сразу; при ошибке ИИ возвращаются фоновой задачей.
     """
-    # 0. Авторизация: подписанные данные Telegram или dev-fallback
-    tg_id = await resolve_user_id(request, telegram_id)
+    tg_id = user.telegram_id
 
-    # 1. Пользователь: находим или создаём (со стартовым балансом)
-    user = await get_or_create_user(db, tg_id)
-
-    # 2. Бан: заблокированным генерировать нельзя
-    if user.is_banned:
-        raise HTTPException(status_code=403, detail="Ваш аккаунт заблокирован")
-
-    # 3. Режим техработ: админы проходят всегда
+    # 1. Режим техработ: админы проходят всегда
     is_admin = tg_id in settings.admin_ids_list
     if not is_admin and await get_maintenance_mode(db):
         raise HTTPException(status_code=503, detail="Технические работы")
 
-    # 3a. Rate limit: не более одной активной генерации на пользователя
+    # 2. Rate limit: не более одной активной генерации на пользователя
     active = (
         await db.execute(
             select(Generation).where(
@@ -410,21 +299,21 @@ async def generate(
     if active is not None:
         raise HTTPException(status_code=429, detail="Дождитесь завершения текущей генерации")
 
-    # 4. Шаблон
+    # 3. Шаблон
     template = (
         await db.execute(select(Template).where(Template.id == template_id))
     ).scalar_one_or_none()
     if template is None:
         raise HTTPException(status_code=404, detail="Шаблон не найден")
 
-    # 5. Количество фото должно совпадать с template.required_photos
+    # 4. Количество фото должно совпадать с template.required_photos
     if len(photos) != template.required_photos:
         raise HTTPException(
             status_code=400,
             detail=f"Для этого шаблона нужно {template.required_photos} фото, получено {len(photos)}",
         )
 
-    # 6. Баланс: должна хватать на цену шаблона
+    # 5. Баланс: должна хватать на цену шаблона
     price = template.price_credits
     if user.credits < price:
         raise HTTPException(
@@ -432,7 +321,7 @@ async def generate(
             detail=f"Недостаточно генераций: нужно {price}, на балансе {user.credits}.",
         )
 
-    # 7. Проверка СОДЕРЖИМОГО фото (магические байты) и размера (<= 10 МБ),
+    # 6. Проверка СОДЕРЖИМОГО фото (магические байты) и размера (<= 10 МБ),
     #    сохранение в uploads/ под расширением, определённым по содержимому
     saved_paths: list[str] = []
     for photo in photos:
@@ -460,7 +349,7 @@ async def generate(
                 f.write(chunk)
         saved_paths.append(str(photo_path))
 
-    # 8. Списание цены: атомарный условный UPDATE — кредиты списываются только
+    # 7. Списание цены: атомарный условный UPDATE — кредиты списываются только
     #    если их хватает, параллельные запросы не могут уйти в минус.
     #    Вместе с INSERT генерации ниже уходит в один commit: либо всё, либо ничего.
     result = await db.execute(
@@ -486,7 +375,7 @@ async def generate(
     await db.commit()
     await db.refresh(generation)
 
-    # 9. Фоновая задача + мгновенный ответ фронтенду
+    # 8. Фоновая задача + мгновенный ответ фронтенду
     background_tasks.add_task(
         process_generation,
         generation_id=generation.id,
@@ -635,17 +524,15 @@ async def process_generation(
 
 @app.get("/api/generations/my", response_model=list[GenerationHistoryResponse])
 async def my_generations(
-    request: Request,
-    telegram_id: int | None = None,
+    user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Все генерации пользователя + название шаблона для карточек."""
-    tg_id = await resolve_user_id(request, telegram_id)
     result = await db.execute(
         select(Generation, Template.name)
         .join(Template, Generation.template_id == Template.id, isouter=True)
         .join(User, Generation.user_id == User.id)
-        .where(User.telegram_id == tg_id)
+        .where(User.telegram_id == user.telegram_id)
         .order_by(Generation.created_at.desc(), Generation.id.desc())
     )
     return [
@@ -670,15 +557,17 @@ async def my_generations(
 async def rate_generation(
     generation_id: int,
     body: RateRequest,
-    request: Request,
-    telegram_id: int | None = None,
+    user: User = Depends(get_current_user_or_bot),
     db: AsyncSession = Depends(get_db),
 ):
-    """Ставит оценку 0..10; генерация должна принадлежать текущему пользователю."""
+    """Ставит оценку 0..10; генерация должна принадлежать текущему пользователю.
+
+    get_current_user_or_bot: оценка приходит и из Mini App (initData),
+    и из бота (inline-кнопки под видео, internal-токен)."""
     if not 0 <= body.rating <= 10:
         raise HTTPException(status_code=422, detail="Оценка должна быть от 0 до 10")
 
-    tg_id = await resolve_user_id(request, telegram_id)
+    tg_id = user.telegram_id
     generation = (
         await db.execute(
             select(Generation).where(
@@ -704,21 +593,19 @@ async def rate_generation(
 @app.get("/api/generations/{generation_id}", response_model=GenerationResponse)
 async def get_generation(
     generation_id: int,
-    request: Request,
-    telegram_id: int | None = None,
+    user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Статус генерации (поллинг с фронтенда). Владелец определяется по
-    ПРОВЕРЕННОЙ авторизации (token/initData), а не по query-параметру:
-    чужие генерации недоступны даже со знанием чужого telegram_id.
+    проверенной подписи initData: чужие генерации недоступны, даже если
+    знать их task_id.
     """
-    tg_id = await resolve_user_id(request, telegram_id)
     generation = (
         await db.execute(
             select(Generation).where(
                 Generation.id == generation_id,
-                Generation.user_id == (select(User.id).where(User.telegram_id == tg_id)).scalar_subquery(),
+                Generation.user_id == (select(User.id).where(User.telegram_id == user.telegram_id)).scalar_subquery(),
             )
         )
     ).scalar_one_or_none()
@@ -731,27 +618,26 @@ async def get_generation(
 # Прочие эндпоинты
 # ---------------------------------------------------------------------------
 
-@app.get("/api/me")
+@app.get("/api/me", response_model=MeResponse)
 async def me(
-    request: Request,
-    telegram_id: int | None = None,
-    ref: int | None = None,
+    user: User = Depends(get_current_user_or_bot),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Профиль + служебные флаги для фронтенда.
+    Профиль + служебные флаги для фронтенда. Пользователь находит/создаёт
+    зависимость get_current_user_or_bot (initData из заголовка; для бота —
+    internal-токен, реферальная привязка из query-параметра ref).
 
-    ref — telegram_id пригласившего из deep link (start_param вида 'ref_<id>').
-    Учитывается ТОЛЬКО при первой регистрации пользователя.
+    Реферальный переход клиента учитывается по start_param='ref_<id>' из
+    подписанного initData (deep link вида ?startapp=ref_<id>) — подделать
+    его без токена бота нельзя.
 
       is_admin            — ID есть в ADMIN_TELEGRAM_IDS из .env
-      is_banned           — пользователь заблокирован
+      is_banned           — пользователь заблокирован (для клиентов — 403)
       is_maintenance_mode — включены ли техработы (показать баннер)
       bot_username        — имя бота без @ для реферальных ссылок
       referrals_count     — сколько друзей пригласил пользователь
     """
-    tg_id = await resolve_user_id(request, telegram_id)
-    user = await get_or_create_user(db, tg_id, referrer_id=ref)
     maintenance = await get_maintenance_mode(db)
     return MeResponse(
         id=user.id,

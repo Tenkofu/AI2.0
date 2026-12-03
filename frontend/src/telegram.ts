@@ -1,10 +1,10 @@
 /**
  * telegram.ts — обёртка над window.Telegram.WebApp.
  *
- * Всё общение с Telegram собрано в одном месте. Если приложение открыто
- * в обычном браузере (не в Telegram), объект WebApp отсутствует — тогда
- * включается MOCK-режим: подставляется тестовый пользователь, а вызовы
- * Telegram API просто игнорируются. Так верстку можно тестировать на ПК.
+ * Всё общение с Telegram собрано в одном месте. Приложение работает
+ * ТОЛЬКО внутри Telegram: если initData пустой (сайт открыли напрямую
+ * в браузере), App показывает экран-заглушку, а API-клиент не отправляет
+ * ни одного запроса — авторизоваться без подписанного initData нельзя.
  */
 
 interface TgUser {
@@ -37,45 +37,57 @@ declare global {
 
 export const tg = window.Telegram?.WebApp
 
-/** Приложение открыто внутри Telegram? */
-export const isTelegram = Boolean(tg?.initData)
-
-/**
- * MOCK-пользователь для тестирования в обычном браузере.
- * ID владельца проекта — чтобы в mock-режиме была доступна админка.
- * В Telegram этот объект не используется: там берётся initDataUnsafe.user.
- */
-const MOCK_USER: TgUser = {
-  id: 343768592,
-  first_name: 'Test',
-  username: 'mock_user',
-}
-
-/** Данные пользователя Telegram (или mock, если открыто на ПК) */
-export function getTgUser(): TgUser {
-  return tg?.initDataUnsafe?.user ?? MOCK_USER
-}
-
-/** initData — строка для авторизации на бэкенде (пустая в mock-режиме) */
+/** initData — подписанная строка для авторизации на бэкенде (пустая вне Telegram) */
 export function getInitData(): string {
   return tg?.initData ?? ''
 }
 
-/**
- * start_param из deep link вида ?startapp=ref_<id> (или startapp-параметра).
- * Возвращает telegram_id пригласившего или null.
- */
-export function getReferrerId(): number | null {
-  const raw = tg?.initDataUnsafe?.start_param
-  if (!raw) return null
-  const m = raw.match(/^ref_(\d+)$/)
-  return m ? Number(m[1]) : null
+/** Данные пользователя Telegram — только для отображения (аватар, имя) */
+export function getTgUser(): TgUser | null {
+  return tg?.initDataUnsafe?.user ?? null
 }
 
 /** Инициализация: разворачиваем на весь экран и сообщаем Telegram, что готовы */
 export function initTelegram(): void {
   tg?.ready()
   tg?.expand()
+}
+
+/**
+ * Ждём появления непустого initData.
+ *
+ * В Telegram Desktop / Web строка initData иногда заполняется не мгновенно в
+ * момент монтирования React, поэтому опрашиваем window.Telegram?.WebApp
+ * каждые intervalMs, но не дольше timeoutMs. Вне Telegram (или если initData
+ * так и не пришёл) возвращается пустая строка — тогда App показывает
+ * экран-заглушку и не отправляет ни одного запроса к API.
+ */
+export function waitForTelegramInitData(
+  timeoutMs = 2000,
+  intervalMs = 100,
+): Promise<string> {
+  return new Promise((resolve) => {
+    const startedAt = Date.now()
+    const tick = () => {
+      const webApp = window.Telegram?.WebApp
+      if (webApp) {
+        // Сообщаем Telegram о готовности сразу, как только SDK доступен
+        webApp.ready()
+        webApp.expand()
+      }
+      const initData = webApp?.initData ?? ''
+      if (initData) {
+        resolve(initData)
+        return
+      }
+      if (Date.now() - startedAt >= timeoutMs) {
+        resolve('')
+        return
+      }
+      window.setTimeout(tick, intervalMs)
+    }
+    tick()
+  })
 }
 
 /** Тактильный отклик (лёгкая вибрация) — безопасно работает и вне Telegram */
@@ -89,20 +101,16 @@ export function hapticSelection(): void {
 }
 
 /**
- * telegram_id для запросов к бэкенду.
- * MOCK-режим: фиксированный 999999 — заведётся тестовый пользователь с 1 генерацией.
- */
-export function getTelegramId(): number {
-  return getTgUser().id
-}
-
-/**
  * Открывает нативный диалог шаринга Telegram с персональной реферальной
  * ссылкой пользователя: https://t.me/<bot>?start=ref_<telegramId>.
- * Вне Telegram открывает то же самое в новой вкладке браузера.
+ * Пока профиль не загружен (telegramId = 0), шарим просто ссылку на бота.
  */
 export function shareApp(botUsername: string, telegramId: number): void {
-  const refLink = `https://t.me/${botUsername || 'your_bot'}?start=ref_${telegramId}`
+  const bot = botUsername || 'your_bot'
+  const refLink =
+    telegramId > 0
+      ? `https://t.me/${bot}?start=ref_${telegramId}`
+      : `https://t.me/${bot}`
   const text = encodeURIComponent(
     'Смотри, какое видео я сгенерировал через ИИ! Попробуй повторить тренд 👇',
   )

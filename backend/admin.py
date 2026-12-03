@@ -1,11 +1,10 @@
 """
 admin.py — роутер админ-панели: шаблоны, финансы ИИ, пользователи, техработы.
 
-Все эндпоинты защищены dependency get_current_admin: запрос должен пройти ту
-же проверку, что и клиентские (подписанный initData, сессионный токен из
-POST /api/auth или internal-токен бота — см. auth.resolve_user_id), и
-полученный telegram_id должен быть в списке ADMIN_TELEGRAM_IDS из .env.
-Иначе — 403.
+Все эндпоинты защищены dependency get_current_admin: запрос должен пройти
+стандартную проверку Mini App (подписанный initData в заголовке
+X-Telegram-Init-Data — см. auth.get_current_user), после чего полученный
+telegram_id сверяется со списком ADMIN_TELEGRAM_IDS из .env. Иначе — 403.
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
 from sqlalchemy import func, or_, select
@@ -14,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import uuid as uuid_module
 from pathlib import Path
 
-from auth import resolve_user_id
+from auth import get_current_user
 from config import settings
 from database import get_db
 from models import AiLedger, Generation, SystemSettings, Template, User
@@ -55,21 +54,17 @@ async def get_current_admin(
 ) -> User:
     """
     Dependency админки:
-      1. telegram_id берётся ТОЛЬКО из проверенной авторизации
-         (initData / сессионный токен / internal-токен бота) — 401, если её нет;
-      2. сверяем со списком ADMIN_TELEGRAM_IDS из .env -> 403, если не админ;
-      3. находим пользователя в БД -> 404, если отсутствует.
+      1. get_current_user — подписанный initData обязателен (401 при
+         отсутствии/неверной подписи), пользователь находит/создаётся,
+         забаненные отсекаются (403);
+      2. сверяем telegram_id со списком ADMIN_TELEGRAM_IDS из .env
+         -> 403, если не админ.
     """
-    telegram_id = await resolve_user_id(request)
+    user = await get_current_user(request, db)
 
-    if telegram_id not in settings.admin_ids_list:
+    if user.telegram_id not in settings.admin_ids_list:
         raise HTTPException(status_code=403, detail="Доступ только для администраторов")
 
-    user = (
-        await db.execute(select(User).where(User.telegram_id == telegram_id))
-    ).scalar_one_or_none()
-    if user is None:
-        raise HTTPException(status_code=404, detail="Пользователь не найден")
     return user
 
 

@@ -5,6 +5,9 @@ config.py — центральное место, где хранятся все 
 Здесь мы один раз создаём объект `settings`, и все модули импортируют его.
 """
 from functools import lru_cache
+import re
+
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -20,7 +23,6 @@ class Settings(BaseSettings):
     # --- Секреты и ключи -----------------------------------------------
     TELEGRAM_BOT_TOKEN: str = ""          # токен бота от @BotFather
     TELEGRAM_BOT_USERNAME: str = ""       # username бота (для ссылок «Поделиться»), напр. my_ai_video_bot
-    SESSION_SECRET: str = "dev-secret"    # секрет для подписи сессионных токенов
     FAL_API_KEY: str = ""                 # ключ API fal.ai (устаревший, оставлен для совместимости)
     KIE_API_KEY: str = ""                 # общий ключ Kie.ai для всех шаблонов без своего api_key
 
@@ -34,13 +36,6 @@ class Settings(BaseSettings):
 
     # Бонус приглашённому/пригласившему за реферальный переход (0 = выключено)
     REFERRAL_BONUS_CREDITS: int = 0
-
-    # --- Безопасность -----------------------------------------------------
-    # Включать ТОЛЬКО для локальной разработки (mock-режим без Telegram):
-    # клиентские эндпоинты начнут принимать голый telegram_id из query —
-    # любой, знающий чужой ID, сможет действовать от его имени.
-    # В продакшене обязательно False (или просто не задавать переменную).
-    ALLOW_UNSAFE_AUTH: bool = False
 
     # Внутренний токен для доверенных вызовов бота к API
     # (заголовок 'Authorization: internal <token>'). Пустая строка = отключено.
@@ -58,17 +53,41 @@ class Settings(BaseSettings):
         extra="ignore",        # не падать, если в .env есть лишние переменные
     )
 
+    @field_validator(
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_BOT_USERNAME",
+        "BOT_USERNAME",
+        "INTERNAL_API_TOKEN",
+        "KIE_API_KEY",
+        "FAL_API_KEY",
+        mode="before",
+    )
+    @classmethod
+    def _strip_secrets(cls, value: object) -> object:
+        """Срезаем случайные пробелы/переносы строк по краям значения:
+        при вставке в панель Vercel рядом с токеном легко прихватить
+        пробел или \\n — и HMAC-подпись initData перестанет сходиться."""
+        return value.strip() if isinstance(value, str) else value
+
     @property
     def cors_origins_list(self) -> list[str]:
-        """CORS_ORIGINS приходит одной строкой 'a,b,c' — превращаем её в список."""
-        return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+        """CORS_ORIGINS 'a,b,c' -> список. Слэши в конце отрезаются:
+        браузер присылает Origin без них, и FastAPI сравнивает строки точно."""
+        return [
+            o.strip().rstrip("/")
+            for o in self.CORS_ORIGINS.split(",")
+            if o.strip()
+        ]
 
     @property
     def admin_ids_list(self) -> list[int]:
-        """ADMIN_TELEGRAM_IDS '123,456' -> [123, 456]. Пустые/нечисловые значения игнорируем."""
+        """'123, 456' / '123\\n456' / '123;456' -> [123, 456].
+
+        Разделители: запятая, точка с запятой, пробелы и переносы строк —
+        на случай, если при вставке в панель Vercel ID слиплись или уехали
+        на новую строку. Пустые/нечисловые значения игнорируем."""
         result: list[int] = []
-        for chunk in self.ADMIN_TELEGRAM_IDS.split(","):
-            chunk = chunk.strip()
+        for chunk in re.split(r"[,;\s]+", self.ADMIN_TELEGRAM_IDS.strip()):
             if chunk.isdigit():
                 result.append(int(chunk))
         return result

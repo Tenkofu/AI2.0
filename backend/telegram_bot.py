@@ -1,157 +1,14 @@
 """
-telegram_bot.py — всё, что связано с Telegram.
+telegram_bot.py — Telegram-бот: уведомления и минимальный long-polling.
 
-Две задачи:
-  1. Валидация initData из WebApp (подпись HMAC-SHA256 по токену бота).
-  2. Заготовка aiogram-бота (для уведомлений; запускается отдельно, не мешает API).
-
-Валидация initData по официальной документации:
-  https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app
+Валидация initData из WebApp (подпись HMAC-SHA256 по токену бота) живет
+в auth.py — это часть авторизации API, а не логика бота.
 """
-import hashlib
-import hmac
-import json
 import logging
-from dataclasses import dataclass
-from urllib.parse import parse_qsl
 
 from config import settings
 
 logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Валидация initData
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class InitDataUser:
-    """Распарованные данные пользователя из initData."""
-    telegram_id: int
-    username: str | None
-    first_name: str | None
-    auth_date: int  # unix-время авторизации (для проверки свежести)
-
-
-class InitDataError(Exception):
-    """initData не прошёл проверку: неверная подпись или устарел."""
-
-
-def _parse_init_data(init_data: str) -> dict[str, str]:
-    """
-    initData — это urlencoded-строка вида 'key=value&key=value'. Парсим в dict.
-
-    Значения обязательно URL-декодируются: Telegram подписывает именно
-    ДЕКОДИРОВАННЫЕ значения — в официальном примере data-check-string поле
-    user выглядит как {"id":279058397,"first_name":"Vladislav"}, а не как
-    %7B%22id%22...%7D.
-    """
-    return dict(parse_qsl(init_data, keep_blank_values=True))
-
-
-def validate_init_data(init_data: str, max_age_seconds: int = 24 * 3600) -> InitDataUser:
-    """
-    Проверяет подпись initData и возвращает данные пользователя.
-
-    Алгоритм (из документации Telegram):
-      1. secret_key = HMAC-SHA256(key="WebAppData", msg=bot_token)
-      2. Из строки initData убрать параметр hash, отсортировать остальные
-         по алфавиту и склеить обратно через '\\n'.
-      3. expected_hash = HMAC-SHA256(key=secret_key, msg=склеенная_строка)
-      4. Сравнить с присланным hash (сравнение в постоянном времени!).
-    """
-    if not settings.TELEGRAM_BOT_TOKEN:
-        raise InitDataError("TELEGRAM_BOT_TOKEN не задан в .env")
-
-    pairs = _parse_init_data(init_data)
-    received_hash = pairs.pop("hash", None)
-    if not received_hash:
-        raise InitDataError("В initData отсутствует hash")
-
-    # 1. Вычисляем секретный ключ из токена бота
-    secret_key = hmac.new(
-        key=b"WebAppData",
-        msg=settings.TELEGRAM_BOT_TOKEN.encode(),
-        digestmod=hashlib.sha256,
-    ).digest()
-
-    # 2. Сортируем оставшиеся пары и склеиваем
-    data_check_string = "\n".join(
-        f"{k}={v}" for k, v in sorted(pairs.items())
-    )
-
-    # 3-4. Считываем ожидаемый hash и сравниваем безопасно
-    expected_hash = hmac.new(
-        key=secret_key,
-        msg=data_check_string.encode(),
-        digestmod=hashlib.sha256,
-    ).hexdigest()
-
-    if not hmac.compare_digest(expected_hash, received_hash):
-        raise InitDataError("Неверная подпись initData")
-
-    # Проверяем свежесть: защита от повторного использования старых данных
-    auth_date = int(pairs.get("auth_date", "0"))
-    import time
-    if time.time() - auth_date > max_age_seconds:
-        raise InitDataError("initData устарел, обновите Mini App")
-
-    # user внутри initData — это JSON-строка
-    user_json = json.loads(pairs.get("user", "{}"))
-    return InitDataUser(
-        telegram_id=int(user_json["id"]),
-        username=user_json.get("username"),
-        first_name=user_json.get("first_name"),
-        auth_date=auth_date,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Сессионные токены (упрощённая альтернатива JWT)
-# ---------------------------------------------------------------------------
-
-import base64
-
-
-def create_session_token(telegram_id: int) -> str:
-    """
-    Создаёт токен вида '<telegram_id>.<подпись>'.
-
-    Мы НЕ храним сессии в БД: токен подписан секретом из .env,
-    поэтому подделать его без SESSION_SECRET невозможно.
-    Для продакшена лучше взять библиотеку PyJWT — схема та же.
-    """
-    import time
-    expires = int(time.time()) + 30 * 24 * 3600  # живёт 30 дней
-    payload = f"{telegram_id}.{expires}"
-    signature = hmac.new(
-        key=settings.SESSION_SECRET.encode(),
-        msg=payload.encode(),
-        digestmod=hashlib.sha256,
-    ).hexdigest()
-    raw = f"{payload}.{signature}"
-    return base64.urlsafe_b64encode(raw.encode()).decode()
-
-
-def verify_session_token(token: str) -> int | None:
-    """Возвращает telegram_id, если токен валиден и не просрочен, иначе None."""
-    try:
-        raw = base64.urlsafe_b64decode(token.encode()).decode()
-        telegram_id_str, expires_str, signature = raw.split(".")
-        payload = f"{telegram_id_str}.{expires_str}"
-        expected = hmac.new(
-            key=settings.SESSION_SECRET.encode(),
-            msg=payload.encode(),
-            digestmod=hashlib.sha256,
-        ).hexdigest()
-        if not hmac.compare_digest(expected, signature):
-            return None
-        import time
-        if time.time() > int(expires_str):
-            return None
-        return int(telegram_id_str)
-    except Exception:
-        return None
 
 
 # ---------------------------------------------------------------------------
@@ -250,7 +107,7 @@ def internal_headers() -> dict[str, str]:
     """
     Заголовок авторизации для вызовов API бэкенда ботом: бот узнаёт
     telegram_id из Telegram (подделка невозможна), а API проверяет общий
-    секрет INTERNAL_API_TOKEN из .env (см. auth.resolve_user_id).
+    секрет INTERNAL_API_TOKEN из .env (см. auth.get_current_user_or_bot).
     """
     return {"Authorization": f"internal {settings.INTERNAL_API_TOKEN}"}
 

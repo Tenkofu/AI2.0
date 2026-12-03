@@ -10,7 +10,6 @@ import UsersTab from './UsersTab'
 import ErrorsTab from './ErrorsTab'
 
 interface Props {
-  telegramId: number
   onBack: () => void
 }
 
@@ -23,7 +22,7 @@ const TABS = [
 
 type TabKey = (typeof TABS)[number]['key']
 
-export default function AdminPanel({ telegramId, onBack }: Props) {
+export default function AdminPanel({ onBack }: Props) {
   const [tab, setTab] = useState<TabKey>('templates')
 
   return (
@@ -63,10 +62,10 @@ export default function AdminPanel({ telegramId, onBack }: Props) {
 
       {/* Содержимое вкладки */}
       <div className="p-3">
-        {tab === 'templates' && <TemplatesTab telegramId={telegramId} />}
-        {tab === 'finance' && <FinanceTab telegramId={telegramId} />}
-        {tab === 'users' && <UsersTab telegramId={telegramId} />}
-        {tab === 'errors' && <ErrorsTab telegramId={telegramId} />}
+        {tab === 'templates' && <TemplatesTab />}
+        {tab === 'finance' && <FinanceTab />}
+        {tab === 'users' && <UsersTab />}
+        {tab === 'errors' && <ErrorsTab />}
       </div>
     </div>
   )

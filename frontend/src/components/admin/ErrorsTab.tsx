@@ -7,19 +7,15 @@ import { useEffect, useState } from 'react'
 import { fetchErrors } from '../../api'
 import type { ErrorEntry } from '../../types'
 
-interface Props {
-  telegramId: number
-}
-
-export default function ErrorsTab({ telegramId }: Props) {
+export default function ErrorsTab() {
   const [errors, setErrors] = useState<ErrorEntry[] | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    fetchErrors(telegramId)
+    fetchErrors()
       .then(setErrors)
       .catch((e) => setError(e instanceof Error ? e.message : 'Ошибка загрузки'))
-  }, [telegramId])
+  }, [])
 
   if (error) return <p className="text-red-400 text-sm">{error}</p>
   if (!errors) return <p className="opacity-50 text-sm">Загрузка...</p>

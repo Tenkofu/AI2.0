@@ -13,12 +13,19 @@ import TopUpModal from './components/TopUpModal'
 import Toast from './components/Toast'
 import MyVideos from './components/MyVideos'
 import AdminPanel from './components/admin/AdminPanel'
+import TelegramOnlyScreen from './components/TelegramOnlyScreen'
 import { fetchMe, fetchMyGenerations, fetchTemplates, generateVideo } from './api'
-import { getReferrerId, getTelegramId, haptic, hapticSelection, initTelegram, isTelegram } from './telegram'
+import { haptic, hapticSelection, initTelegram, waitForTelegramInitData } from './telegram'
 import type { GenerationHistory, GenerationStatus, Me, Template } from './types'
 
 type Screen = 'gallery' | 'generating' | 'result' | 'admin'
 type Tab = 'trends' | 'my'
+/**
+ * Готовность Telegram SDK: 'pending' — ждём initData (Telegram Desktop/Web
+ * заполняет его с задержкой); 'ready' — подписанный initData получен, можно
+ * слать запросы; 'closed' — initData так и не пришёл (открыто вне Telegram).
+ */
+type AuthState = 'pending' | 'ready' | 'closed'
 /** Варианты сортировки трендов */
 type SortKey = 'default' | 'popular' | 'best' | 'worst'
 
@@ -58,38 +65,64 @@ export default function App() {
   const [history, setHistory] = useState<GenerationHistory[]>([])
   const [toast, setToast] = useState<string | null>(null)
   const [sortBy, setSortBy] = useState<SortKey>('default')
+  /** Ошибка /api/me (401 — initData не принят, 403 — аккаунт заблокирован) */
+  const [meError, setMeError] = useState<string | null>(null)
+  /** Ждём initData Telegram, прежде чем отправлять хоть один запрос к API */
+  const [authState, setAuthState] = useState<AuthState>('pending')
 
-  const telegramId = getTelegramId()
-
-  // Инициализация Telegram: expand + ready (один раз при монтировании)
+  // Инициализация Telegram: ready + expand сразу, затем ждём непустой initData
+  // (поллинг каждые 100 мс до 2 с) — и только после этого включаем запросы.
   useEffect(() => {
     initTelegram()
+    let cancelled = false
+    waitForTelegramInitData().then((initData) => {
+      if (!cancelled) setAuthState(initData ? 'ready' : 'closed')
+    })
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   // Первичная загрузка: профиль (is_admin, техработы, баланс) и галерея.
-  // ref — telegram_id пригласившего из deep link, учитывается только при регистрации.
+  // Стартует ТОЛЬКО после появления подписанного initData: запросы, ушедшие
+  // раньше, бэкенд отклонил бы с 401 «Требуется авторизация через Telegram».
+  // При успехе (200) глобальная ошибка авторизации гарантированно сбрасывается.
   useEffect(() => {
+    if (authState !== 'ready') return
     fetchTemplates().then(setTemplates).catch(console.error)
-    fetchMe(telegramId, getReferrerId() ?? undefined).then(setMe).catch(console.error)
-  }, [telegramId])
+    fetchMe()
+      .then((me) => {
+        setMe(me)
+        setMeError(null)
+      })
+      .catch((e) => setMeError(e instanceof Error ? e.message : 'Ошибка авторизации'))
+  }, [authState])
 
   const refreshMe = useCallback(
-    () => fetchMe(telegramId).then(setMe).catch(console.error),
-    [telegramId],
+    () =>
+      fetchMe()
+        .then((me) => {
+          setMe(me)
+          setMeError(null)
+        })
+        .catch(console.error),
+    [],
   )
 
-  // История «Мои видео»: нужна для вкладки и для бейджика «генерируется»
+  // История «Мои видео»: нужна для вкладки и для бейджика «генерируется».
+  // Тоже ждём готовности initData — иначе первый запрос уйдёт с 401.
   const refreshHistory = useCallback(
     () =>
-      fetchMyGenerations(telegramId)
+      fetchMyGenerations()
         .then(setHistory)
         .catch(console.error),
-    [telegramId],
+    [],
   )
 
   useEffect(() => {
+    if (authState !== 'ready') return
     refreshHistory()
-  }, [refreshHistory])
+  }, [authState, refreshHistory])
 
   /** Отправка фото (одного или нескольких) на генерацию */
   const handleSubmit = useCallback(
@@ -98,7 +131,7 @@ export default function App() {
       setSubmitting(true)
       setToast(null)
       try {
-        const res = await generateVideo(telegramId, selected.id, photos)
+        const res = await generateVideo(selected.id, photos)
         setTaskId(res.task_id)
         setSelected(null)
         setScreen('generating')
@@ -110,7 +143,7 @@ export default function App() {
         refreshHistory() // обновить бейджик «генерируется»
       }
     },
-    [selected, telegramId],
+    [selected, refreshHistory],
   )
 
   /** Генерация завершилась */
@@ -122,6 +155,41 @@ export default function App() {
     },
     [refreshMe],
   )
+
+  // --- Ждём initData Telegram: нейтральный лоадер вместо мгновенной
+  //     заглушки (иначе в Telegram Desktop/Web мелькает «Открой в Telegram») --
+  if (authState === 'pending') {
+    return (
+      <div className="h-full flex flex-col items-center justify-center gap-3 p-8 text-center">
+        <div className="w-8 h-8 rounded-full border-2 border-white/20 border-t-indigo-400 animate-spin" />
+        <p className="opacity-60 text-sm">Подключаемся к Telegram...</p>
+      </div>
+    )
+  }
+
+  // --- Вне Telegram (initData так и не появился): экран-заглушка ------------
+  if (authState === 'closed') {
+    return <TelegramOnlyScreen />
+  }
+
+  // --- Ошибка авторизации профиля: 401 (устарел initData) / 403 (бан) ------
+  if (meError) {
+    return (
+      <div className="h-full flex flex-col items-center justify-center gap-4 p-8 text-center">
+        <div className="text-6xl">🔒</div>
+        <h1 className="text-xl font-bold">Не удалось открыть приложение</h1>
+        <p className="opacity-70 text-sm leading-relaxed">{meError}</p>
+        <button
+          onClick={() => window.location.reload()}
+          className="rounded-full bg-indigo-500 px-6 py-3 font-semibold active:scale-95 transition"
+        >
+          Перезапустить
+        </button>
+      </div>
+    )
+  }
+
+  const credits = me?.credits ?? 0
 
   // --- Полноэкранный блок техработ (не для админов) -----------------------
   if (me?.is_maintenance_mode && !me.is_admin && screen !== 'admin') {
@@ -146,7 +214,7 @@ export default function App() {
 
   // --- Экран админ-панели ---------------------------------------------------
   if (screen === 'admin' && me?.is_admin) {
-    return <AdminPanel telegramId={telegramId} onBack={() => setScreen('gallery')} />
+    return <AdminPanel onBack={() => setScreen('gallery')} />
   }
 
   // --- Экран ожидания -------------------------------------------------------
@@ -154,7 +222,6 @@ export default function App() {
     return (
       <GeneratingScreen
         taskId={taskId}
-        telegramId={telegramId}
         onDone={handleDone}
         onBack={() => setScreen('gallery')}
       />
@@ -189,8 +256,6 @@ export default function App() {
     )
   }
 
-  const credits = me?.credits ?? 0
-
   // --- Главный экран: галерея ------------------------------------------------
   return (
     <div className="min-h-full pb-8">
@@ -198,19 +263,13 @@ export default function App() {
         credits={credits}
         isAdmin={me?.is_admin ?? false}
         botUsername={me?.bot_username ?? ''}
-        telegramId={telegramId}
+        telegramId={me?.telegram_id ?? 0}
         onTopUp={() => setShowTopUp(true)}
         onAdmin={() => setScreen('admin')}
       />
 
       {/* Единый центрированный контейнер: на ПК всё выравнивается по одной сетке */}
       <div className="max-w-6xl mx-auto px-3 sm:px-6">
-        {!isTelegram && (
-          <p className="mt-2 rounded-lg bg-amber-500/20 px-3 py-2 text-xs text-amber-300">
-            Mock-режим: приложение открыто вне Telegram, используется тестовый пользователь.
-          </p>
-        )}
-
         {me?.is_admin && me.is_maintenance_mode && (
           <p className="mt-2 rounded-lg bg-red-500/20 px-3 py-2 text-xs text-red-300">
             Включён режим техработ — пользователи не могут генерировать.
@@ -331,7 +390,7 @@ export default function App() {
             </div>
           </>
         ) : (
-          <MyVideos telegramId={telegramId} botUsername={me?.bot_username ?? ''} refreshKey={history.length} />
+          <MyVideos telegramId={me?.telegram_id ?? 0} botUsername={me?.bot_username ?? ''} refreshKey={history.length} />
         )}
       </div>
 

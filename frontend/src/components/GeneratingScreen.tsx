@@ -10,18 +10,17 @@ import type { GenerationStatus } from '../types'
 
 interface Props {
   taskId: string
-  telegramId: number
   onDone: (result: GenerationStatus) => void
   onBack: () => void
 }
 
-export default function GeneratingScreen({ taskId, telegramId, onDone, onBack }: Props) {
+export default function GeneratingScreen({ taskId, onDone, onBack }: Props) {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>
 
     async function poll() {
       try {
-        const status = await fetchGenerationStatus(taskId, telegramId)
+        const status = await fetchGenerationStatus(taskId)
         if (status.status === 'completed' || status.status === 'failed') {
           haptic('medium')
           onDone(status)
@@ -35,7 +34,7 @@ export default function GeneratingScreen({ taskId, telegramId, onDone, onBack }:
 
     poll()
     return () => clearTimeout(timer)
-  }, [taskId, telegramId, onDone])
+  }, [taskId, onDone])
 
   return (
     <div className="h-full flex flex-col items-center justify-center gap-6 p-8 text-center">

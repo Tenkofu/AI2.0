@@ -14,14 +14,15 @@ interface Props {
 
 export default function Header({ credits, isAdmin, botUsername, telegramId, onTopUp, onAdmin }: Props) {
   const user = getTgUser()
-  const name = [user.first_name, user.last_name].filter(Boolean).join(' ') || 'Гость'
+  const name =
+    [user?.first_name, user?.last_name].filter(Boolean).join(' ') || 'Гость'
 
   return (
     <header className="sticky top-0 z-10 backdrop-blur bg-black/30">
       {/* Единый центрированный контейнер: на широких экранах кнопки
           выравниваются по краям сетки контента, а не разлетаются по монитору */}
       <div className="max-w-6xl mx-auto px-3 sm:px-6 flex items-center gap-3 py-3">
-      {user.photo_url ? (
+      {user?.photo_url ? (
         <img src={user.photo_url} alt="" className="w-10 h-10 rounded-full object-cover" />
       ) : (
         <div className="w-10 h-10 rounded-full bg-indigo-500 flex items-center justify-center text-lg font-bold">
@@ -31,7 +32,7 @@ export default function Header({ credits, isAdmin, botUsername, telegramId, onTo
 
       <div className="flex-1 min-w-0">
         <p className="font-semibold truncate">{name}</p>
-        <p className="text-xs opacity-60 truncate">@{user.username ?? 'trend maker'}</p>
+        <p className="text-xs opacity-60 truncate">@{user?.username ?? 'trend maker'}</p>
       </div>
 
       {/* Баланс доступных генераций */}

@@ -32,12 +32,12 @@ export default function MyVideos({ telegramId, botUsername = '', refreshKey = 0 
 
   const load = useCallback(async () => {
     try {
-      setItems(await fetchMyGenerations(telegramId))
+      setItems(await fetchMyGenerations())
       setError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ошибка загрузки')
     }
-  }, [telegramId])
+  }, [])
 
   useEffect(() => {
     load()
@@ -96,7 +96,7 @@ export default function MyVideos({ telegramId, botUsername = '', refreshKey = 0 
   async function rate(gen: GenerationHistory, value: number) {
     haptic('light')
     try {
-      await rateGeneration(telegramId, gen.id, value)
+      await rateGeneration(gen.id, value)
       setRated((r) => ({ ...r, [gen.id]: value }))
       tg?.HapticFeedback?.notificationOccurred('success')
     } catch (e) {

@@ -7,11 +7,7 @@ import { changeCredits, fetchAdminUsers, setBan, setMaintenance } from '../../ap
 import { haptic } from '../../telegram'
 import type { UserAdmin } from '../../types'
 
-interface Props {
-  telegramId: number
-}
-
-export default function UsersTab({ telegramId }: Props) {
+export default function UsersTab() {
   const [users, setUsers] = useState<UserAdmin[]>([])
   const [search, setSearch] = useState('')
   const [maintenance, setMaintenanceState] = useState(false)
@@ -21,11 +17,11 @@ export default function UsersTab({ telegramId }: Props) {
 
   const load = useCallback(async () => {
     try {
-      setUsers(await fetchAdminUsers(telegramId, search || undefined))
+      setUsers(await fetchAdminUsers(search || undefined))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ошибка загрузки')
     }
-  }, [telegramId, search])
+  }, [search])
 
   useEffect(() => {
     load()
@@ -36,7 +32,7 @@ export default function UsersTab({ telegramId }: Props) {
     setMaintenanceState(next) // оптимистично
     haptic('medium')
     try {
-      await setMaintenance(telegramId, next)
+      await setMaintenance(next)
     } catch (e) {
       setMaintenanceState(!next)
       setError(e instanceof Error ? e.message : 'Ошибка')
@@ -45,7 +41,7 @@ export default function UsersTab({ telegramId }: Props) {
 
   async function applyCredits(target: number, amount: number) {
     try {
-      await changeCredits(telegramId, target, amount)
+      await changeCredits(target, amount)
       setCreditInput(null)
       haptic('light')
       await load()
@@ -56,7 +52,7 @@ export default function UsersTab({ telegramId }: Props) {
 
   async function toggleBan(u: UserAdmin) {
     try {
-      await setBan(telegramId, u.telegram_id, !u.is_banned)
+      await setBan(u.telegram_id, !u.is_banned)
       haptic('medium')
       await load()
     } catch (e) {

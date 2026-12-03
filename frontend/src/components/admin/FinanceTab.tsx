@@ -7,11 +7,7 @@ import { createDeposit, fetchFinance } from '../../api'
 import { haptic } from '../../telegram'
 import type { FinanceResponse } from '../../types'
 
-interface Props {
-  telegramId: number
-}
-
-export default function FinanceTab({ telegramId }: Props) {
+export default function FinanceTab() {
   const [data, setData] = useState<FinanceResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [showDeposit, setShowDeposit] = useState(false)
@@ -21,11 +17,11 @@ export default function FinanceTab({ telegramId }: Props) {
 
   const load = useCallback(async () => {
     try {
-      setData(await fetchFinance(telegramId))
+      setData(await fetchFinance())
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ошибка загрузки')
     }
-  }, [telegramId])
+  }, [])
 
   useEffect(() => {
     load()
@@ -34,7 +30,7 @@ export default function FinanceTab({ telegramId }: Props) {
   async function saveDeposit() {
     if (!provider || !amount) return
     try {
-      await createDeposit(telegramId, {
+      await createDeposit({
         ai_provider: provider,
         amount: Number(amount),
         description: comment,

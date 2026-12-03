@@ -2,11 +2,12 @@
  * api.ts — все запросы к бэкенду в одном модуле.
  * Базовый URL берётся из VITE_API_URL (файл frontend/.env).
  *
- * Авторизация:
- *  - внутри Telegram: один раз обмениваем подписанный initData на сессионный
- *    токен (POST /api/auth) и ходим с заголовком 'Authorization: token ...';
- *  - вне Telegram (mock-режим на ПК): initData нет — бэкенд в dev-режиме
- *    (ALLOW_UNSAFE_AUTH=true) примет telegram_id из query-параметра.
+ * Авторизация (официальная схема Telegram Mini App):
+ *   КАЖДЫЙ запрос уходит с заголовком X-Telegram-Init-Data, в котором
+ *   лежит подписанная строка Telegram.WebApp.initData. Бэкенд проверяет
+ *   HMAC-подпись по токену бота при каждом вызове (auth.get_current_user) —
+ *   подделать её или действовать от чужого имени невозможно.
+ *   Вне Telegram (заглушка вместо приложения) запросы не отправляются.
  */
 import type {
   ErrorEntry,
@@ -38,48 +39,21 @@ window.fetch = (input, init) => {
   return rawFetch(input, { ...init, headers })
 }
 
-// --- Сессия: обмен initData на токен --------------------------------------
-
-let sessionToken: string | null = null
-let authPromise: Promise<Record<string, string>> | null = null
-
 /**
- * Заголовки авторизации. При первом вызове пытаемся получить токен
- * по initData (одна попытка на все параллельные запросы).
- * Если initData нет (открыто вне Telegram) — возвращаем пустые заголовки:
- * сработает dev-fallback бэкенда по ?telegram_id=...
+ * Заголовки авторизации: подписанный initData Telegram.
+ * Отправляем ДВУМЯ способами сразу — бэкенд примет любой из них:
+ *   1. X-Telegram-Init-Data — основной канал;
+ *   2. Authorization: tma <initData> — вариант из спецификации TWA
+ *      (некоторые прокси/клиенты надёжнее пропускают стандартный заголовок).
+ * Бэкенд проверяет подпись на каждом запросе (401, если нет/устарел).
  */
-function authHeaders(): Promise<Record<string, string>> {
-  if (sessionToken) return Promise.resolve({ Authorization: `token ${sessionToken}` })
-  if (!getInitData()) return Promise.resolve({})
-  if (authPromise) return authPromise
-
-  const promise = (async () => {
-    try {
-      const res = await fetch(`${API_URL}/api/auth`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ init_data: getInitData() }),
-      })
-      if (res.ok) {
-        sessionToken = ((await res.json()) as { token: string }).token
-      }
-    } catch {
-      // сеть моргнула — следующий запрос попробует снова
-    } finally {
-      authPromise = null
-    }
-    const headers: Record<string, string> = {}
-    if (sessionToken) headers.Authorization = `token ${sessionToken}`
-    return headers
-  })()
-  authPromise = promise
-  return promise
-}
-
-/** Добавляет ?telegram_id=... к админ-запросам (dev-fallback без Telegram) */
-function adminUrl(path: string, telegramId: number): string {
-  return `${API_URL}${path}?telegram_id=${telegramId}`
+function authHeaders(): Record<string, string> {
+  const initData = getInitData()
+  if (!initData) return {}
+  return {
+    'X-Telegram-Init-Data': initData,
+    Authorization: `tma ${initData}`,
+  }
 }
 
 /** Единая обработка ошибок FastAPI ({"detail": "..."}) */
@@ -90,11 +64,9 @@ async function parseError(res: Response): Promise<never> {
 
 // ======================= Пользовательские =======================
 
-export async function fetchMe(telegramId: number, ref?: number): Promise<Me> {
-  const q = ref ? `&ref=${ref}` : ''
-  const res = await fetch(`${API_URL}/api/me?telegram_id=${telegramId}${q}`, {
-    headers: await authHeaders(),
-  })
+/** GET /api/me — профиль, баланс и флаги (is_admin, техработы, имя бота) */
+export async function fetchMe(): Promise<Me> {
+  const res = await fetch(`${API_URL}/api/me`, { headers: authHeaders() })
   if (!res.ok) return parseError(res)
   return res.json()
 }
@@ -111,53 +83,44 @@ export async function fetchTemplates(): Promise<Template[]> {
  * так их ждёт FastAPI (list[UploadFile] = File(...)).
  */
 export async function generateVideo(
-  telegramId: number,
   templateId: number,
   photos: File[],
 ): Promise<GenerateResponse> {
   const form = new FormData()
-  form.append('telegram_id', String(telegramId))
   form.append('template_id', String(templateId))
   for (const photo of photos) form.append('photo', photo)
 
   const res = await fetch(`${API_URL}/api/generate`, {
     method: 'POST',
-    headers: await authHeaders(), // Content-Type выставит браузер (multipart boundary)
+    headers: authHeaders(), // Content-Type выставит браузер (multipart boundary)
     body: form,
   })
   if (!res.ok) return parseError(res)
   return res.json()
 }
 
-export async function fetchGenerationStatus(
-  taskId: string,
-  telegramId: number,
-): Promise<GenerationStatus> {
-  const res = await fetch(`${API_URL}/api/generations/${taskId}?telegram_id=${telegramId}`, {
-    headers: await authHeaders(),
+export async function fetchGenerationStatus(taskId: string): Promise<GenerationStatus> {
+  const res = await fetch(`${API_URL}/api/generations/${taskId}`, {
+    headers: authHeaders(),
   })
   if (!res.ok) return parseError(res)
   return res.json()
 }
 
 /** GET /api/generations/my — история «Мои видео» */
-export async function fetchMyGenerations(telegramId: number): Promise<GenerationHistory[]> {
-  const res = await fetch(`${API_URL}/api/generations/my?telegram_id=${telegramId}`, {
-    headers: await authHeaders(),
+export async function fetchMyGenerations(): Promise<GenerationHistory[]> {
+  const res = await fetch(`${API_URL}/api/generations/my`, {
+    headers: authHeaders(),
   })
   if (!res.ok) return parseError(res)
   return res.json()
 }
 
 /** POST /api/generations/{id}/rate — оценка готового видео 0..10 */
-export async function rateGeneration(
-  telegramId: number,
-  generationId: number,
-  rating: number,
-): Promise<void> {
-  const res = await fetch(`${API_URL}/api/generations/${generationId}/rate?telegram_id=${telegramId}`, {
+export async function rateGeneration(generationId: number, rating: number): Promise<void> {
+  const res = await fetch(`${API_URL}/api/generations/${generationId}/rate`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ rating }),
   })
   if (!res.ok) return parseError(res)
@@ -171,12 +134,12 @@ export async function rateGeneration(
  * POST /api/admin/upload-video — загрузка референс-видео (multipart, поле 'video').
  * Бэкенд сохраняет файл в static/references/ и возвращает {"video_url": "/static/references/..."}.
  */
-export async function uploadVideo(telegramId: number, file: File): Promise<string> {
+export async function uploadVideo(file: File): Promise<string> {
   const form = new FormData()
   form.append('video', file)
-  const res = await fetch(adminUrl('/api/admin/upload-video', telegramId), {
+  const res = await fetch(`${API_URL}/api/admin/upload-video`, {
     method: 'POST',
-    headers: await authHeaders(),
+    headers: authHeaders(),
     body: form,
   })
   if (!res.ok) return parseError(res)
@@ -184,116 +147,105 @@ export async function uploadVideo(telegramId: number, file: File): Promise<strin
   return data.video_url
 }
 
-export async function fetchAdminTemplates(telegramId: number): Promise<TemplateAdmin[]> {
-  const res = await fetch(adminUrl('/api/admin/templates', telegramId), {
-    headers: await authHeaders(),
+export async function fetchAdminTemplates(): Promise<TemplateAdmin[]> {
+  const res = await fetch(`${API_URL}/api/admin/templates`, {
+    headers: authHeaders(),
   })
   if (!res.ok) return parseError(res)
   return res.json()
 }
 
-export async function createTemplate(telegramId: number, body: TemplateUpsert): Promise<TemplateAdmin> {
-  const res = await fetch(adminUrl('/api/admin/templates', telegramId), {
+export async function createTemplate(body: TemplateUpsert): Promise<TemplateAdmin> {
+  const res = await fetch(`${API_URL}/api/admin/templates`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
   })
   if (!res.ok) return parseError(res)
   return res.json()
 }
 
-export async function updateTemplate(
-  telegramId: number,
-  id: number,
-  body: TemplateUpsert,
-): Promise<TemplateAdmin> {
-  const res = await fetch(adminUrl(`/api/admin/templates/${id}`, telegramId), {
+export async function updateTemplate(id: number, body: TemplateUpsert): Promise<TemplateAdmin> {
+  const res = await fetch(`${API_URL}/api/admin/templates/${id}`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
   })
   if (!res.ok) return parseError(res)
   return res.json()
 }
 
-export async function deleteTemplate(telegramId: number, id: number): Promise<void> {
-  const res = await fetch(adminUrl(`/api/admin/templates/${id}`, telegramId), {
+export async function deleteTemplate(id: number): Promise<void> {
+  const res = await fetch(`${API_URL}/api/admin/templates/${id}`, {
     method: 'DELETE',
-    headers: await authHeaders(),
+    headers: authHeaders(),
   })
   if (!res.ok) return parseError(res)
 }
 
 // --- Финансы ---
-export async function fetchFinance(telegramId: number): Promise<FinanceResponse> {
-  const res = await fetch(adminUrl('/api/admin/finance', telegramId), {
-    headers: await authHeaders(),
+export async function fetchFinance(): Promise<FinanceResponse> {
+  const res = await fetch(`${API_URL}/api/admin/finance`, {
+    headers: authHeaders(),
   })
   if (!res.ok) return parseError(res)
   return res.json()
 }
 
-export async function createDeposit(
-  telegramId: number,
-  body: { ai_provider: string; amount: number; description: string },
-): Promise<void> {
-  const res = await fetch(adminUrl('/api/admin/finance/deposit', telegramId), {
+export async function createDeposit(body: {
+  ai_provider: string
+  amount: number
+  description: string
+}): Promise<void> {
+  const res = await fetch(`${API_URL}/api/admin/finance/deposit`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
   })
   if (!res.ok) return parseError(res)
 }
 
 // --- Пользователи ---
-export async function fetchAdminUsers(telegramId: number, search?: string): Promise<UserAdmin[]> {
-  const q = search ? `&search=${encodeURIComponent(search)}` : ''
-  const res = await fetch(adminUrl('/api/admin/users', telegramId) + q, {
-    headers: await authHeaders(),
+export async function fetchAdminUsers(search?: string): Promise<UserAdmin[]> {
+  const q = search ? `?search=${encodeURIComponent(search)}` : ''
+  const res = await fetch(`${API_URL}/api/admin/users${q}`, {
+    headers: authHeaders(),
   })
   if (!res.ok) return parseError(res)
   return res.json()
 }
 
-export async function changeCredits(
-  telegramId: number,
-  targetTelegramId: number,
-  amount: number,
-): Promise<void> {
-  const res = await fetch(adminUrl(`/api/admin/users/${targetTelegramId}/credits`, telegramId), {
+export async function changeCredits(targetTelegramId: number, amount: number): Promise<void> {
+  const res = await fetch(`${API_URL}/api/admin/users/${targetTelegramId}/credits`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ amount, reason: 'admin panel' }),
   })
   if (!res.ok) return parseError(res)
 }
 
-export async function setBan(
-  telegramId: number,
-  targetTelegramId: number,
-  banned: boolean,
-): Promise<void> {
-  const res = await fetch(adminUrl(`/api/admin/users/${targetTelegramId}/ban`, telegramId), {
+export async function setBan(targetTelegramId: number, banned: boolean): Promise<void> {
+  const res = await fetch(`${API_URL}/api/admin/users/${targetTelegramId}/ban`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ banned }),
   })
   if (!res.ok) return parseError(res)
 }
 
 // --- Техработы и ошибки ---
-export async function setMaintenance(telegramId: number, enabled: boolean): Promise<void> {
-  const res = await fetch(adminUrl('/api/admin/maintenance', telegramId), {
+export async function setMaintenance(enabled: boolean): Promise<void> {
+  const res = await fetch(`${API_URL}/api/admin/maintenance`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ enabled }),
   })
   if (!res.ok) return parseError(res)
 }
 
-export async function fetchErrors(telegramId: number): Promise<ErrorEntry[]> {
-  const res = await fetch(adminUrl('/api/admin/errors', telegramId), {
-    headers: await authHeaders(),
+export async function fetchErrors(): Promise<ErrorEntry[]> {
+  const res = await fetch(`${API_URL}/api/admin/errors`, {
+    headers: authHeaders(),
   })
   if (!res.ok) return parseError(res)
   return res.json()
