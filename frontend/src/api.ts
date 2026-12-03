@@ -131,20 +131,51 @@ export async function rateGeneration(generationId: number, rating: number): Prom
 // --- Шаблоны ---
 
 /**
- * POST /api/admin/upload-video — загрузка референс-видео (multipart, поле 'video').
- * Бэкенд сохраняет файл в static/references/ и возвращает {"video_url": "/static/references/..."}.
+ * Чанковая загрузка референс-видео: лимит тела запроса на Vercel — 4.5 МБ,
+ * поэтому файл режется на части по 3 МБ (с запасом) и отправляется
+ * последовательно: init -> чанки -> finalize. Возвращает АБСОЛЮТНУЮ ссылку
+ * https://<домен>/api/reference-files/<id> — файл хранится в БД.
+ * onProgress оповещает о прогрессе (отправлено байт / всего).
  */
-export async function uploadVideo(file: File): Promise<string> {
-  const form = new FormData()
-  form.append('video', file)
-  const res = await fetch(`${API_URL}/api/admin/upload-video`, {
+const VIDEO_CHUNK_SIZE = 3 * 1024 * 1024
+
+export async function uploadVideo(
+  file: File,
+  onProgress?: (sent: number, total: number) => void,
+): Promise<string> {
+  const totalChunks = Math.max(1, Math.ceil(file.size / VIDEO_CHUNK_SIZE))
+
+  const init = await fetch(`${API_URL}/api/admin/reference-files/init`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({
+      filename: file.name,
+      content_type: file.type || 'video/mp4',
+      total_size: file.size,
+      total_chunks: totalChunks,
+    }),
+  })
+  if (!init.ok) return parseError(init)
+  const { id } = (await init.json()) as { id: string }
+
+  for (let index = 0; index < totalChunks; index++) {
+    const part = file.slice(index * VIDEO_CHUNK_SIZE, (index + 1) * VIDEO_CHUNK_SIZE)
+    const res = await fetch(`${API_URL}/api/admin/reference-files/${id}/chunks/${index}`, {
+      method: 'PUT',
+      headers: authHeaders(), // сырое тело — Content-Type не нужен
+      body: part,
+    })
+    if (!res.ok) return parseError(res)
+    onProgress?.(Math.min((index + 1) * VIDEO_CHUNK_SIZE, file.size), file.size)
+  }
+
+  const fin = await fetch(`${API_URL}/api/admin/reference-files/${id}/finalize`, {
     method: 'POST',
     headers: authHeaders(),
-    body: form,
   })
-  if (!res.ok) return parseError(res)
-  const data = (await res.json()) as { video_url: string }
-  return data.video_url
+  if (!fin.ok) return parseError(fin)
+  const { video_url } = (await fin.json()) as { video_url: string }
+  return video_url
 }
 
 export async function fetchAdminTemplates(): Promise<TemplateAdmin[]> {

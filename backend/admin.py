@@ -6,7 +6,7 @@ admin.py — роутер админ-панели: шаблоны, финанс�
 X-Telegram-Init-Data — см. auth.get_current_user), после чего полученный
 telegram_id сверяется со списком ADMIN_TELEGRAM_IDS из .env. Иначе — 403.
 """
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,7 +16,7 @@ from pathlib import Path
 from auth import get_current_user
 from config import settings
 from database import get_db
-from models import AiLedger, Generation, SystemSettings, Template, User
+from models import AiLedger, Generation, ReferenceFile, ReferenceFileChunk, SystemSettings, Template, User
 from schemas import (
     BanRequest,
     CreditsRequest,
@@ -26,6 +26,7 @@ from schemas import (
     FinanceSummary,
     LedgerEntry,
     MaintenanceRequest,
+    ReferenceInitRequest,
     TemplateAdmin,
     TemplateUpsert,
     UserAdmin,
@@ -34,8 +35,16 @@ from schemas import (
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
-# Папка для загруженных админом референс-видео (создаётся при старте в main.py)
-REFERENCE_DIR = Path("static") / "references"
+# ---------------------------------------------------------------------------
+# Чанковая загрузка референс-видео (лимит тела запроса на Vercel — 4.5 МБ,
+# поэтому файл идёт по частям и хранится в самой БД, а не на диске)
+# ---------------------------------------------------------------------------
+
+# Максимум одной части: с запасом ниже лимита Vercel (4.5 МБ)
+MAX_CHUNK_BYTES = 3.5 * 1024 * 1024
+# Максимальный размер видео целиком (клиент показывает столько же)
+MAX_VIDEO_BYTES = 100 * 1024 * 1024
+MAX_TOTAL_CHUNKS = 64
 
 # Разрешённые расширения видеофайлов
 ALLOWED_VIDEO_EXT = {".mp4", ".mov", ".webm"}
@@ -89,36 +98,153 @@ async def set_maintenance_mode(db: AsyncSession, enabled: bool) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Загрузка референс-видео
+# Загрузка референс-видео (3 шага: init -> чанки -> finalize)
 # ---------------------------------------------------------------------------
 
-@router.post("/upload-video")
-async def admin_upload_video(
-    video: UploadFile,
+def _public_base_url(request: Request) -> str | None:
+    """
+    Публичный базовый адрес API (https://ai20-seven.vercel.app).
+
+    На Vercel реальный хост приходит в заголовках прокси
+    (x-forwarded-host / x-forwarded-proto). При локальной загрузке
+    (localhost) ссылка на файл из интернета не работает — возвращаем None,
+    а вызывающий код подставит API_BASE_URL (адрес прода для бота).
+    """
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+    host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+    if not host:
+        host = (request.headers.get("host") or "").split(",")[0].strip()
+    if not host:
+        return None
+    if host.startswith(("localhost", "127.0.0.1", "[::1]")):
+        return None
+    return f"{proto or 'https'}://{host}"
+
+
+def _reference_file_url(request: Request, file_id: str) -> str:
+    """Абсолютная ссылка на раздачу файла: Kie.ai и <video> требуют http(s)."""
+    base = _public_base_url(request) or settings.API_BASE_URL.rstrip("/")
+    return f"{base}/api/reference-files/{file_id}"
+
+
+@router.post("/reference-files/init")
+async def admin_reference_init(
+    body: ReferenceInitRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
     _admin: User = Depends(get_current_admin),
 ):
     """
-    Принимает видеофайл (.mp4 / .mov / .webm), сохраняет в static/references/
-    под уникальным именем и возвращает URL для подстановки в шаблон:
-        {"video_url": "/static/references/<uuid>.mp4"}
-
-    Файл доступен по прямой ссылке через mount /static в main.py.
+    Шаг 1: регистрация загрузки. Создаёт запись файла и возвращает
+    {"id": "<uuid>", "chunk_size": <макс. размер части>}.
     """
-    ext = Path(video.filename or "").suffix.lower()
+    ext = Path(body.filename or "").suffix.lower()
     if ext not in ALLOWED_VIDEO_EXT:
         raise HTTPException(
             status_code=400,
             detail=f"Поддерживаются только форматы: {', '.join(sorted(ALLOWED_VIDEO_EXT))}",
         )
+    if body.total_size <= 0 or body.total_size > MAX_VIDEO_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Размер видео должен быть от 1 Б до {MAX_VIDEO_BYTES // (1024 * 1024)} МБ",
+        )
+    if body.total_chunks < 1 or body.total_chunks > MAX_TOTAL_CHUNKS:
+        raise HTTPException(status_code=400, detail="Недопустимое число частей")
 
-    file_name = f"{uuid_module.uuid4().hex}{ext}"
-    file_path = REFERENCE_DIR / file_name
-    with file_path.open("wb") as f:
-        # Копируем по частям, чтобы большие видео не держать в памяти
-        while chunk := await video.read(1024 * 1024):
-            f.write(chunk)
+    rf = ReferenceFile(
+        id=uuid_module.uuid4().hex,
+        filename=Path(body.filename).name[:255] or f"video{ext}",
+        content_type=(body.content_type or "video/mp4").split(";")[0][:100],
+        ext=ext,
+        total_chunks=body.total_chunks,
+        total_size=body.total_size,
+    )
+    db.add(rf)
+    await db.commit()
+    return {"id": rf.id, "chunk_size": int(MAX_CHUNK_BYTES)}
 
-    return {"video_url": f"/static/references/{file_name}"}
+
+@router.put("/reference-files/{file_id}/chunks/{index}")
+async def admin_reference_chunk(
+    file_id: str,
+    index: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(get_current_admin),
+):
+    """
+    Шаг 2: приём одной части (сырое тело запроса, без JSON).
+    Повторная отправка той же части безопасна (перезапишется).
+    """
+    rf = await db.get(ReferenceFile, file_id)
+    if rf is None:
+        raise HTTPException(status_code=404, detail="Загрузка не найдена")
+    if rf.data is not None:
+        raise HTTPException(status_code=409, detail="Файл уже финализирован")
+    if not 0 <= index < rf.total_chunks:
+        raise HTTPException(status_code=400, detail="Номер части вне диапазона")
+
+    data = await request.body()
+    if not data:
+        raise HTTPException(status_code=400, detail="Пустая часть")
+    if len(data) > MAX_CHUNK_BYTES:
+        raise HTTPException(status_code=413, detail=f"Часть больше {int(MAX_CHUNK_BYTES / 1024 / 1024)} МБ")
+
+    existing = await db.get(ReferenceFileChunk, {"file_id": file_id, "idx": index})
+    if existing is not None:
+        existing.chunk = data
+    else:
+        db.add(ReferenceFileChunk(file_id=file_id, idx=index, chunk=data))
+    await db.commit()
+    return {"received": index + 1, "total": rf.total_chunks}
+
+
+@router.post("/reference-files/{file_id}/finalize")
+async def admin_reference_finalize(
+    file_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(get_current_admin),
+):
+    """
+    Шаг 3: склеивает части в один blob, проверяет размер и возвращает
+    {"video_url": "https://<домен>/api/reference-files/<id>"} для поля шаблона.
+    Повторный вызов возвращает ту же ссылку (идемпотентно).
+    """
+    rf = await db.get(ReferenceFile, file_id)
+    if rf is None:
+        raise HTTPException(status_code=404, detail="Загрузка не найдена")
+
+    if rf.data is None:
+        chunks = (
+            await db.execute(
+                select(ReferenceFileChunk)
+                .where(ReferenceFileChunk.file_id == file_id)
+                .order_by(ReferenceFileChunk.idx)
+            )
+        ).scalars().all()
+        if len(chunks) != rf.total_chunks:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Загружено {len(chunks)} из {rf.total_chunks} частей",
+            )
+        data = b"".join(c.chunk for c in chunks)
+        if len(data) != rf.total_size:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Размер не совпал: получено {len(data)}, ожидалось {rf.total_size}",
+            )
+        rf.data = data
+        await db.commit()
+
+        # Части больше не нужны — освобождаем место в БД
+        await db.execute(
+            ReferenceFileChunk.__table__.delete().where(ReferenceFileChunk.file_id == file_id)
+        )
+        await db.commit()
+
+    return {"video_url": _reference_file_url(request, rf.id), "size": len(rf.data)}
 
 
 # ---------------------------------------------------------------------------

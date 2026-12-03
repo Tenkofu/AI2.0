@@ -201,6 +201,14 @@ class BanRequest(BaseModel):
     banned: bool
 
 
+class ReferenceInitRequest(BaseModel):
+    """POST /api/admin/reference-files/init — параметры чанковой загрузки видео."""
+    filename: str
+    content_type: str = "video/mp4"
+    total_size: int   # байт
+    total_chunks: int  # число частей, каждая <= ~3.5 МБ
+
+
 class MaintenanceRequest(BaseModel):
     """POST /api/admin/maintenance."""
     enabled: bool

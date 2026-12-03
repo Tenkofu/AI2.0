@@ -7,6 +7,7 @@ models.py — таблицы базы данных (ORM-модели SQLAlchemy)
   Generation     — заявка на генерацию видео.
   AiLedger       — финансовый журнал ИИ-провайдеров (пополнения/расходы).
   SystemSettings — глобальные настройки (ключ-значение), напр. maintenance_mode.
+  ReferenceFile  — референс-видео админа, хранится в БД (+ ReferenceFileChunk).
 
 ВАЖНО (SQLite): Base.metadata.create_all создаёт только НОВЫЕ таблицы.
 Недостающие колонки в существующих таблицах добавляет авто-мигратор
@@ -21,6 +22,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
 )
@@ -140,3 +142,38 @@ class SystemSettings(Base):
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(String(256), default="")
+
+
+class ReferenceFile(Base):
+    """
+    Референс-видео, загруженное админом через чанковую загрузку.
+
+    Хранится в самой БД (BYTEA), а не на диске: файловая система Vercel
+    эфемерна, а лимит тела запроса (4.5 МБ) не пропускает видео целиком —
+    поэтому файл приходит по частям (reference_file_chunks) и склеивается
+    в data при финализации. Раздаётся через GET /api/reference-files/{id}
+    (см. main.py) — Kie.ai скачивает файл с этой публичной ссылки сам.
+    """
+    __tablename__ = "reference_files"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)  # uuid4 hex
+    filename: Mapped[str] = mapped_column(String(255), default="video.mp4")
+    content_type: Mapped[str] = mapped_column(String(100), default="video/mp4")
+    ext: Mapped[str] = mapped_column(String(8), default=".mp4")
+
+    total_chunks: Mapped[int] = mapped_column(Integer, default=0)
+    total_size: Mapped[int] = mapped_column(BigInteger, default=0)
+
+    # Заполняется при финализации (склейка чанков); до этого NULL
+    data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class ReferenceFileChunk(Base):
+    """Одна часть (chunk) загружаемого референс-видео."""
+    __tablename__ = "reference_file_chunks"
+
+    file_id: Mapped[str] = mapped_column(ForeignKey("reference_files.id"), primary_key=True)
+    idx: Mapped[int] = mapped_column(Integer, primary_key=True)
+    chunk: Mapped[bytes] = mapped_column(LargeBinary)

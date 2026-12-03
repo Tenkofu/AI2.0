@@ -21,7 +21,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select, update
@@ -33,7 +33,7 @@ from admin import get_maintenance_mode
 from auth import get_current_user, get_current_user_or_bot
 from config import settings
 from database import SessionLocal, get_db, init_db
-from models import AiLedger, Generation, Template, User
+from models import AiLedger, Generation, ReferenceFile, Template, User
 from schemas import (
     GenerationHistoryResponse,
     GenerationResponse,
@@ -650,6 +650,25 @@ async def me(
         is_maintenance_mode=maintenance,
         bot_username=settings.bot_username,
         referrals_count=user.referrals_count,
+    )
+
+
+# ---------------------------------------------------------------------------
+# GET /api/reference-files/{id} — раздача загруженных админом референс-видео.
+# Публичный (без авторизации): по этой ссылке файл скачивает Kie.ai
+# (см. ai_service._upload_file_kie: http-ссылки не требуют загрузки в хранилище)
+# и играет <video> в админке. Имя файла — неугадываемый uuid.
+# ---------------------------------------------------------------------------
+
+@app.get("/api/reference-files/{file_id}")
+async def get_reference_file(file_id: str, db: AsyncSession = Depends(get_db)):
+    rf = await db.get(ReferenceFile, file_id)
+    if rf is None or rf.data is None:
+        raise HTTPException(status_code=404, detail="Файл не найден")
+    return Response(
+        content=rf.data,
+        media_type=rf.content_type or "video/mp4",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
     )
 
 

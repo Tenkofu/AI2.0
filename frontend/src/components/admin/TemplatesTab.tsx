@@ -58,6 +58,7 @@ export default function TemplatesTab() {
   const [showForm, setShowForm] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [uploadingVideo, setUploadingVideo] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState(0)
   /** «Другая модель»: показываем текстовое поле вместо выпадающего списка */
   const [customModel, setCustomModel] = useState(false)
 
@@ -99,16 +100,20 @@ export default function TemplatesTab() {
   }
 
   /**
-   * Загрузка видеофайла с устройства: сразу отправляем на бэкенд,
-   * получаем ссылку /static/references/... и подставляем в форму.
+   * Загрузка видеофайла с устройства: файл уходит по частям (лимит Vercel
+   * 4.5 МБ на запрос), бэкенд склеивает и хранит в БД, возвращает
+   * постоянную ссылку /api/reference-files/<id> — подставляем в форму.
    */
   async function handleVideoUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
     setUploadingVideo(true)
+    setUploadProgress(0)
     setError(null)
     try {
-      const url = await uploadVideo(file)
+      const url = await uploadVideo(file, (sent, total) =>
+        setUploadProgress(Math.round((sent / total) * 100)),
+      )
       setForm((f) => ({ ...f, reference_video_url: url }))
       haptic('success' as never)
     } catch (err) {
@@ -338,7 +343,7 @@ export default function TemplatesTab() {
               )}
               <div className="flex items-center gap-2">
                 <label className="flex-1 cursor-pointer rounded-lg bg-indigo-500/80 px-3 py-2 text-center text-sm font-semibold active:scale-95 transition">
-                  {uploadingVideo ? 'Загрузка...' : 'Загрузить файл'}
+                  {uploadingVideo ? `Загрузка... ${uploadProgress}%` : 'Загрузить файл'}
                   <input
                     type="file"
                     accept="video/mp4,video/quicktime,video/webm"
