@@ -112,6 +112,8 @@ export interface AiModel {
   price_credits: number
   provider: string            // провайдер (напр. 'Kling', 'MiniMax')
   fields: ModelFieldDef[]     // Input-поля для формы генерации
+  // Множители цены от параметров: поле -> {значение: множитель}
+  price_rules: Record<string, Record<string, number>>
 }
 
 // POST/PUT /api/admin/templates — все поля необязательны

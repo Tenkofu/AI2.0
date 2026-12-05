@@ -66,7 +66,7 @@ REFERENCE_DIR.mkdir(parents=True, exist_ok=True)
 # шаблон (is_system=True, скрыт из галереи трендов), а цена берётся из этого
 # системного шаблона (админ может поменять в админке).
 # ---------------------------------------------------------------------------
-from direct_models import DIRECT_AI_MODELS, validate_model_params  # noqa: E402
+from direct_models import DIRECT_AI_MODELS, PRICE_RULES, compute_price, validate_model_params  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -313,6 +313,7 @@ async def list_ai_models(db: AsyncSession = Depends(get_db)):
             price_credits=system_prices.get(model_id, info["price_credits"]),
             fields=info.get("fields", []),
             provider=info.get("ai_provider", ""),
+            price_rules=PRICE_RULES.get(model_id, {}),
         )
         for model_id, info in DIRECT_AI_MODELS.items()
     ]
@@ -476,8 +477,14 @@ async def generate(
             detail=f"Для этого шаблона нужно {template.required_photos} фото, получено {len(photo_list)}",
         )
 
-    # 6. Баланс: должна хватать на цену шаблона
-    price = template.price_credits
+    # 6. Цена: для прямых моделей ИИ зависит от параметров (duration,
+    #    resolution, sound, mode — см. PRICE_RULES в direct_models.py);
+    #    база — цена системного шаблона (админ меняет в админке).
+    #    Клиент показывает ровно эту же формулу до запуска.
+    if model_id is not None:
+        price = compute_price(model_id, model_params, template.price_credits)
+    else:
+        price = template.price_credits
     if user.credits < price:
         raise HTTPException(
             status_code=402,

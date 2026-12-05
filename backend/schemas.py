@@ -155,6 +155,9 @@ class AiModelResponse(BaseModel):
     price_credits: int                # цена генерации в кредитах
     provider: str = ""                # провайдер (напр. 'Kling', 'MiniMax')
     fields: list[dict[str, Any]] = []  # Input-поля модели для формы клиента
+    # Множители цены от параметров: поле -> {значение: множитель}.
+    # Клиент считает цену в реальном времени той же формулой, что и бэкенд.
+    price_rules: dict[str, dict[str, float]] = {}
 
 
 class LedgerEntry(BaseModel):

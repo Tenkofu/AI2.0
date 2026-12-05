@@ -23,6 +23,8 @@ direct_models.py — каталог ИИ для ПРЯМОГО использо�
 референс-видео администратора (kling-2.6/motion-control, kling-4.0 flash):
 без него генерация бессмысленна.
 """
+import math
+
 from typing import Any
 
 
@@ -428,9 +430,115 @@ DIRECT_AI_MODELS: dict[str, dict[str, Any]] = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Цены: множители от параметров модели
+# ---------------------------------------------------------------------------
+# База цены — price_credits модели (= цена системного шаблона, админ меняет
+# в админке) при ПАРАМЕТРАХ ПО УМОЛЧАНИЮ. Итоговая цена:
+#     base * произведение(множители выбранных значений), округление вверх.
+#
+# Формат: PRICE_RULES[model_id][имя_поля][значение_строкой] = множитель.
+# Отсутствующее значение = 1.0 (множителя нет).
+#
+# Источники множителей:
+#   - точно: per-second биллинг Kie.ai (длительность линейна: 10с = 2x от 5с);
+#   - точно: у Kling 2.6 ровно 8 тарифных опций на kie.ai/pricing =
+#     2 (t2v/i2v) x 2 (5с/10с) x 2 (звук) — т.е. 10с x2 и звук x2;
+#   - приближение: разрешения/режимы (720p->1080p ~1.5x, std->pro ~1.6x,
+#     4K ~4x) — сверяются админом с kie.ai/pricing при необходимости.
+PRICE_RULES: dict[str, dict[str, dict[str, float]]] = {
+    "minimax-h3/text-to-image": {
+        "resolution": {"1K": 1.0, "2K": 2.0, "4K": 4.0},
+    },
+    "kling-2.6/text-to-video": {
+        "duration": {"5": 1.0, "10": 2.0},
+        "sound": {"true": 2.0},
+    },
+    "kling-2.6/image-to-video": {
+        "duration": {"5": 1.0, "10": 2.0},
+        "sound": {"true": 2.0},
+    },
+    "kling/v3-turbo-text-to-video": {
+        "duration": {"3": 0.6, "5": 1.0, "10": 2.0, "15": 3.0},
+        "resolution": {"720p": 1.0, "1080p": 1.5},
+    },
+    "kling/v3-turbo-image-to-video": {
+        "duration": {"3": 0.6, "5": 1.0, "10": 2.0, "15": 3.0},
+        "resolution": {"720p": 1.0, "1080p": 1.5},
+    },
+    "kling-3.0/video": {
+        "mode": {"std": 1.0, "pro": 1.6, "4K": 4.0},
+        "duration": {"3": 0.6, "5": 1.0, "10": 2.0, "15": 3.0},
+    },
+    "kling-3.0-omni/image-to-video": {
+        "duration": {"3": 0.6, "5": 1.0, "10": 2.0, "15": 3.0},
+        "resolution": {"720p": 1.0, "1080p": 1.5},
+    },
+    "bytedance/v1-pro-image-to-video": {
+        "duration": {"5": 1.0, "10": 2.0},
+        "resolution": {"480p": 0.7, "720p": 1.0, "1080p": 1.5},
+    },
+    "bytedance/v1-pro-text-to-video": {
+        "duration": {"5": 1.0, "10": 2.0},
+        "resolution": {"480p": 0.7, "720p": 1.0, "1080p": 1.5},
+    },
+    "wan/2-6-text-to-video": {
+        "duration": {"5": 1.0, "10": 2.0, "15": 3.0},
+        "resolution": {"720p": 1.0, "1080p": 1.5},
+    },
+    "wan/2-6-image-to-video": {
+        "duration": {"5": 1.0, "10": 2.0, "15": 3.0},
+        "resolution": {"720p": 1.0, "1080p": 1.5},
+    },
+    "wan/2-5-image-to-video": {
+        "duration": {"5": 1.0, "10": 2.0},
+        "resolution": {"720p": 1.0, "1080p": 1.5},
+    },
+    "hailuo/2-3-image-to-video-pro": {
+        "duration": {"6": 1.0, "10": 1.67},
+        "resolution": {"768P": 1.0, "1080P": 1.5},
+    },
+    "hailuo/02-text-to-video-standard": {
+        "duration": {"6": 1.0, "10": 1.67},
+    },
+    "pixverse-v6-max/text-to-video": {
+        # per-second биллинг: множитель = длительность / 5 (дефолт)
+        "duration": {str(n): round(n / 5, 3) for n in range(1, 16)},
+        "quality": {"360p": 0.7, "540p": 0.85, "720p": 1.0, "1080p": 1.5},
+    },
+    "pixverse-v6-max/image-to-video": {
+        "duration": {str(n): round(n / 5, 3) for n in range(1, 16)},
+        "quality": {"360p": 0.7, "540p": 0.85, "720p": 1.0, "1080p": 1.5},
+    },
+    # Модели без зависимости цены от параметров (фиксированная цена):
+    # bytedance/seedance-2-5-flash, -2-5, -2, -2-fast (полей нет),
+    # veo-3-1 (только aspect_ratio, цена не зависит),
+    # grok-imagine/* (режим движения цену не меняет).
+}
+
+
+def compute_price(model_id: str, params: dict[str, Any] | None, base: int) -> int:
+    """
+    Цена генерации в кредитах: base (цена системного шаблона при параметрах
+    по умолчанию) * произведение множителей выбранных параметров.
+    Округление вверх, минимум 1. Неизвестным значениям соответствует
+    множитель 1.0 — цена просто не меняется.
+    """
+    rules = PRICE_RULES.get(model_id) or {}
+    factor = 1.0
+    for field_name, values in rules.items():
+        value = (params or {}).get(field_name)
+        if value is None:
+            continue
+        key = str(value).lower() if isinstance(value, bool) else str(value)
+        factor *= float(values.get(key, 1.0))
+    return max(1, math.ceil(base * factor))
+
+
 def validate_model_params(model_id: str, raw: Any) -> dict[str, Any]:
     """
     Приводит присланные клиентом параметры к схеме модели.
+
 
     - неизвестные поля молча отбрасываются (клиент может отставать от схемы);
     - пустые значения (None, '') пропускаются — поле просто не уходит в Kie.ai;

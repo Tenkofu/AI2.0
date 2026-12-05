@@ -448,6 +448,7 @@ export default function App() {
           credits={credits}
           onClose={() => setSelectedAi(null)}
           fields={selectedAi.fields}
+          priceRules={selectedAi.price_rules}
           onSubmit={handleSubmit}
           notify={(msg) => {
             setToast(msg)

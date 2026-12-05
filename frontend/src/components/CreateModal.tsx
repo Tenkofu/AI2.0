@@ -6,9 +6,11 @@
  * Шаблоны с required_photos = 0 (text-to-video / text-to-image модели)
  * вместо слотов фото показывают обязательный ввод промпта.
  * Для прямого использования ИИ (вкладка «ИИ») рисует Input-поля модели
- * (fields): dropdown / сегментированные кнопки / тумблеры / числа / текст.
+ * (fields): dropdown / сегментированные кнопки / тумблеры / числа / текст,
+ * и показывает СТОИМОСТЬ В РЕАЛЬНОМ ВРЕМЕНИ: цена пересчитывается на ходу
+ * при смене параметров (price_rules — те же множители, что на бэкенде).
  */
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { haptic } from '../telegram'
 import type { ModelFieldDef, Template } from '../types'
 
@@ -19,6 +21,8 @@ interface Props {
   onSubmit: (photos: File[], userPrompt?: string, params?: Record<string, unknown>) => void
   /** Input-поля модели ИИ (вкладка «ИИ»); для трендовых шаблонов не задаётся */
   fields?: ModelFieldDef[]
+  /** Множители цены от параметров (как на бэкенде); для трендовых не задаётся */
+  priceRules?: Record<string, Record<string, number>>
   /** Показ всплывающего уведомления на уровне приложения */
   notify?: (message: string) => void
 }
@@ -37,7 +41,7 @@ function defaultParams(fields: ModelFieldDef[] | undefined): Record<string, unkn
   return out
 }
 
-export default function CreateModal({ template, credits, onClose, onSubmit, fields, notify }: Props) {
+export default function CreateModal({ template, credits, onClose, onSubmit, fields, priceRules, notify }: Props) {
   // Массив файлов длиной required_photos; null — слот ещё не заполнен
   const [photos, setPhotos] = useState<(File | null)[]>(
     Array(template.required_photos).fill(null),
@@ -77,8 +81,21 @@ export default function CreateModal({ template, credits, onClose, onSubmit, fiel
     fileInputRef.current?.click()
   }
 
+  // Живая цена: база * множители выбранных параметров — та же формула,
+  // что и на бэкенде (compute_price в direct_models.py), поэтому
+  // показанная цена = цена списания.
+  const price = useMemo(() => {
+    let factor = 1
+    for (const [fieldName, values] of Object.entries(priceRules ?? {})) {
+      const value = params[fieldName]
+      if (value === undefined) continue
+      factor *= values[String(value)] ?? 1
+    }
+    return Math.max(1, Math.ceil(template.price_credits * factor))
+  }, [priceRules, params, template.price_credits])
+
   const allLoaded = photos.every((p) => p !== null)
-  const enoughCredits = credits >= template.price_credits
+  const enoughCredits = credits >= price
   const canSubmit = promptOnly
     ? enoughCredits && userPrompt.trim().length > 0
     : allLoaded && enoughCredits
@@ -205,9 +222,12 @@ export default function CreateModal({ template, credits, onClose, onSubmit, fiel
         )}
         {template.description && <p className="text-sm opacity-70">{template.description}</p>}
 
-        {/* Цена шаблона */}
+        {/* Цена: для моделей «ИИ» пересчитывается при смене параметров */}
         <p className="text-sm text-center">
-          Стоимость: <span className="font-semibold">✨ {template.price_credits}</span>
+          Стоимость: <span className="font-semibold">✨ {price}</span>
+          {priceRules && Object.keys(priceRules).length > 0 && (
+            <span className="block text-xs opacity-40">зависит от выбранных параметров</span>
+          )}
         </p>
 
         {/* Памятка для лучшего результата — только для фото-шаблонов */}
@@ -288,9 +308,9 @@ export default function CreateModal({ template, credits, onClose, onSubmit, fiel
           </div>
         )}
 
-        {credits < template.price_credits && (
+        {credits < price && (
           <p className="text-sm text-amber-400 text-center">
-            Недостаточно генераций: нужно {template.price_credits}, у вас {credits}. Пополните баланс.
+            Недостаточно генераций: нужно {price}, у вас {credits}. Пополните баланс.
           </p>
         )}
 
