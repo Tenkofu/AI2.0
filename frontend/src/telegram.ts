@@ -21,6 +21,9 @@ interface WebApp {
   ready(): void
   expand(): void
   themeParams: Record<string, string>
+  // Есть не во всех версиях telegram-web-app.js — вызываем осторожно
+  setHeaderColor?(color: string): void
+  setBackgroundColor?(color: string): void
   openTelegramLink?(url: string): void
   HapticFeedback?: {
     impactOccurred(style: 'light' | 'medium' | 'heavy'): void
@@ -47,8 +50,27 @@ export function getTgUser(): TgUser | null {
   return tg?.initDataUnsafe?.user ?? null
 }
 
-/** Инициализация: разворачиваем на весь экран и сообщаем Telegram, что готовы */
+/** Цвет нативных областей Telegram (шапка, низ) = фон приложения из index.css */
+const NATIVE_CHROME_COLOR = '#17212b'
+
+/**
+ * Красим нативные полосы Telegram под тёмную тему приложения: иначе на iOS
+ * с светлой темой Telegram шапка/низ остаются светлыми рядом с тёмным WebApp.
+ * На старых клиентах методов нет или они кидают ошибку — глушим.
+ */
+function applyNativeChrome(): void {
+  for (const fn of [tg?.setHeaderColor, tg?.setBackgroundColor]) {
+    try {
+      fn?.(NATIVE_CHROME_COLOR)
+    } catch {
+      // Старый клиент — нативная раскраска недоступна, не критично
+    }
+  }
+}
+
+/** Инициализация: красим нативные области, разворачиваем на весь экран, ready */
 export function initTelegram(): void {
+  applyNativeChrome()
   tg?.ready()
   tg?.expand()
 }
@@ -72,6 +94,7 @@ export function waitForTelegramInitData(
       const webApp = window.Telegram?.WebApp
       if (webApp) {
         // Сообщаем Telegram о готовности сразу, как только SDK доступен
+        applyNativeChrome()
         webApp.ready()
         webApp.expand()
       }
