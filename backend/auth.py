@@ -307,9 +307,26 @@ async def get_current_user(
       - подпись неверна / устарел     -> 401 Unauthorized;
       - пользователь забанен          -> 403 Forbidden;
       - иначе — пользователь из БД (создаётся при первом визите).
+
+    Исключение: DEV_AUTH_BYPASS=True (локальная разработка в обычном
+    браузере, где Telegram SDK недоступен) — запросы без initData работают
+    под dev-пользователем: первым ID из ADMIN_TELEGRAM_IDS, чтобы была
+    доступна и админка. На проде флаг выключен, там это не действует.
     """
     init_data = extract_init_data(request)
     if not init_data:
+        if settings.DEV_AUTH_BYPASS:
+            dev_id = (
+                settings.admin_ids_list[0]
+                if settings.admin_ids_list
+                else 900000001
+            )
+            logger.warning(
+                "DEV_AUTH_BYPASS: запрос без initData — работаем как "
+                "dev-пользователь %s (флаг только для локальной разработки!)",
+                dev_id,
+            )
+            return await get_or_create_user(db, dev_id)
         logger.warning(
             "Auth rejected: initData is empty — в запросе нет ни заголовка %s, "
             "ни Authorization: tma <initData> (фронтенд отправил запрос до "

@@ -47,6 +47,12 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "sqlite+aiosqlite:///./app.db"
     API_BASE_URL: str = "http://localhost:8000"  # адрес API для бота (telegram_bot.py)
 
+    # Режим разработки: приложение открывается в обычном браузере без Telegram.
+    # Запросы без initData работают под dev-пользователем — первым ID из
+    # ADMIN_TELEGRAM_IDS (чтобы была доступна и админка). ВНИМАНИЕ: включать
+    # только на своей машине, на проде этот флаг должен оставаться выключенным.
+    DEV_AUTH_BYPASS: bool = False
+
     model_config = SettingsConfigDict(
         env_file=".env",       # откуда читать переменные
         env_file_encoding="utf-8",

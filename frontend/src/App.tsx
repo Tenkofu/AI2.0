@@ -75,11 +75,15 @@ export default function App() {
 
   // Инициализация Telegram: ready + expand сразу, затем ждём непустой initData
   // (поллинг каждые 100 мс до 2 с) — и только после этого включаем запросы.
+  // VITE_DEV_AUTH_BYPASS=1 (только локальная разработка): вне Telegram тоже
+  // переходим в 'ready' — запросы уходят без initData, бэкенд (DEV_AUTH_BYPASS)
+  // авторизует их под dev-админом. На проде флаг не задан: заглушка вне Telegram.
   useEffect(() => {
     initTelegram()
+    const devBypass = import.meta.env.VITE_DEV_AUTH_BYPASS === '1'
     let cancelled = false
     waitForTelegramInitData().then((initData) => {
-      if (!cancelled) setAuthState(initData ? 'ready' : 'closed')
+      if (!cancelled) setAuthState(initData || devBypass ? 'ready' : 'closed')
     })
     return () => {
       cancelled = true
