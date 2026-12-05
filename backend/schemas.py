@@ -9,7 +9,7 @@ Pydantic-схемы отвечают на вопросы:
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 # ==========================================================================
@@ -129,16 +129,19 @@ class TemplateAdmin(BaseModel):
 
 class TemplateUpsert(BaseModel):
     """POST/PUT /api/admin/templates — создание/редактирование.
-    Все поля необязательны (в PUT обновляются только переданные)."""
-    name: str | None = None
+    Все поля необязательны (в PUT обновляются только переданные).
+
+    max_length повторяет лимиты VARCHAR в БД: иначе слишком длинное
+    значение падает на Postgres с DataError -> 500 вместо понятной 422."""
+    name: str | None = Field(default=None, max_length=128)
     description: str | None = None
-    fal_model_id: str | None = None
+    fal_model_id: str | None = Field(default=None, max_length=256)
     prompt: str | None = None
-    preview_url: str | None = None
-    source_video_url: str | None = None
-    reference_video_url: str | None = None
-    ai_provider: str | None = None
-    api_key: str | None = None
+    preview_url: str | None = Field(default=None, max_length=512)
+    source_video_url: str | None = Field(default=None, max_length=1024)
+    reference_video_url: str | None = Field(default=None, max_length=1024)
+    ai_provider: str | None = Field(default=None, max_length=64)
+    api_key: str | None = Field(default=None, max_length=256)
     required_photos: int | None = None
     price_credits: int | None = None
     cost_usd: float | None = None

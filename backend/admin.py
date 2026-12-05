@@ -8,9 +8,11 @@ telegram_id сверяется со списком ADMIN_TELEGRAM_IDS из .env.
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import uuid as uuid_module
+import logging
 from pathlib import Path
 
 from auth import get_current_user
@@ -36,6 +38,17 @@ from schemas import (
 )
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+logger = logging.getLogger(__name__)
+
+
+def _db_error_400(exc: SQLAlchemyError) -> HTTPException:
+    """Ошибку БД при сохранении шаблона превращаем в 400 с понятным текстом.
+
+    Без этого Postgres (прод) отдаёт «немой» 500: например, значение длиннее
+    лимита VARCHAR проходит локально на SQLite, но падает на проде."""
+    logger.exception("Ошибка БД при сохранении шаблона")
+    short = str(getattr(exc, "orig", exc)).strip().splitlines()[0][:200]
+    return HTTPException(status_code=400, detail=f"Не удалось сохранить шаблон: {short}")
 
 # ---------------------------------------------------------------------------
 # Чанковая загрузка референс-видео (лимит тела запроса на Vercel — 4.5 МБ,
@@ -365,7 +378,11 @@ async def admin_create_template(
         raise HTTPException(status_code=400, detail="Поле name обязательно")
     template = Template(**data)
     db.add(template)
-    await db.commit()
+    try:
+        await db.commit()
+    except SQLAlchemyError as exc:
+        await db.rollback()
+        raise _db_error_400(exc) from exc
     await db.refresh(template)
     return _template_to_admin(template)
 
@@ -394,7 +411,11 @@ async def admin_update_template(
     for field, value in data.items():
         setattr(template, field, value)
 
-    await db.commit()
+    try:
+        await db.commit()
+    except SQLAlchemyError as exc:
+        await db.rollback()
+        raise _db_error_400(exc) from exc
     await db.refresh(template)
     return _template_to_admin(template)
 

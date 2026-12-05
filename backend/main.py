@@ -34,6 +34,7 @@ from admin import get_maintenance_mode
 from auth import get_current_user, get_current_user_or_bot
 from config import settings
 from database import SessionLocal, get_db, init_db
+from telegram_bot import send_video_to_user
 from models import AiLedger, Generation, ReferenceFile, Template, User
 from schemas import (
     AiModelResponse,
