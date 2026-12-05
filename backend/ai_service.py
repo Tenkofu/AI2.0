@@ -87,7 +87,7 @@ async def generate_video(
     reference_video_url: str | None = None,
     model_id: str | None = None,
     extra_params: dict[str, Any] | None = None,
-) -> str:
+) -> tuple[str, float | None]:
     """
     Диспетчер: mock или реальный Kie.ai.
 
@@ -108,7 +108,8 @@ async def generate_video(
                              поля (prompt, фото/видео-слоты) игнорируются.
 
     Returns:
-        Прямая ссылка на готовое mp4-видео.
+        (ссылка на готовое mp4-видео/картинку, фактический расход кредитов
+        Kie.ai или None — mock и старые ответы Kie его не присылают).
     """
     template_key = (api_key or "").strip()
 
@@ -121,9 +122,10 @@ async def generate_video(
 
     # 1) "mock" в шаблоне — бесплатный тестовый режим (заглушка)
     if template_key.lower() == "mock":
-        return await generate_video_mock(
+        mock_url = await generate_video_mock(
             image_paths, prompt, reference_video_url, model_id=effective_model
         )
+        return mock_url, None
 
     # 2) свой непустой ключ шаблона; 3) иначе общий KIE_API_KEY из .env
     key = template_key or settings.KIE_API_KEY.strip()
@@ -401,6 +403,23 @@ def _extract_video_url(data: dict[str, Any], task_id: str) -> str:
     return video_url
 
 
+def _extract_credits_consumed(data: dict[str, Any]) -> float | None:
+    """
+    Фактический расход кредитов Kie.ai на задачу (recordInfo.creditsConsumed).
+    Может отсутствовать в ответе или прийти строкой — тогда None/число.
+    Нужно для сверки цены пользователя с реальным списанием Kie.ai.
+    """
+    raw = data.get("creditsConsumed")
+    if raw is None:
+        return None
+    try:
+        consumed = float(raw)
+    except (TypeError, ValueError):
+        logger.warning("Kie.ai: creditsConsumed не число: %r", raw)
+        return None
+    return consumed if consumed >= 0 else None
+
+
 async def generate_video_kie(
     model_id: str,
     api_key: str,
@@ -408,7 +427,7 @@ async def generate_video_kie(
     prompt: str,
     reference_video_url: str | None = None,
     extra_params: dict[str, Any] | None = None,
-) -> str:
+) -> tuple[str, float | None]:
     """
     Полный цикл Kie.ai Unified Jobs API:
 
@@ -420,6 +439,10 @@ async def generate_video_kie(
 
     Если референс-видео локальное ('/static/...' или путь) — оно тоже
     загружается в хранилище Kie.ai.
+
+    Возвращает (ссылка_на_результат, фактический_расход_кредитов_Kie).
+    creditsConsumed приходит в recordInfo успешной задачи — по нему
+    бэкенд сверяет цену пользователя с реальным списанием Kie.ai.
     """
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 
@@ -487,7 +510,7 @@ async def generate_video_kie(
                 logger.info("Kie.ai: %s (%s c)", state, int(elapsed))
                 continue
             if state in ("success", "completed"):
-                return _extract_video_url(data, task_id)
+                return _extract_video_url(data, task_id), _extract_credits_consumed(data)
             if state in ("fail", "failed"):
                 err = data.get("failMsg") or status_json.get("msg") or str(data)[:300]
                 raise AIServiceError(f"Kie.ai вернул {state}: {err}")

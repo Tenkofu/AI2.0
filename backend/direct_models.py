@@ -208,7 +208,7 @@ DIRECT_AI_MODELS: dict[str, dict[str, Any]] = {
         "description": "Полновесная Seedance 2.5: качество выше Flash",
         "kind": "video",
         "required_photos": 1,
-        "price_credits": 85,
+        "price_credits": 315,
         "cost_usd": 0.0,
         "ai_provider": "ByteDance Seedance",
         "prompt_limit": 5000,
@@ -241,7 +241,7 @@ DIRECT_AI_MODELS: dict[str, dict[str, Any]] = {
         "description": "Классическая Seedance: одно фото оживает по промпту",
         "kind": "video",
         "required_photos": 1,
-        "price_credits": 20,
+        "price_credits": 30,
         "cost_usd": 0.0,
         "ai_provider": "ByteDance Seedance",
         "prompt_limit": 10000,
@@ -258,7 +258,7 @@ DIRECT_AI_MODELS: dict[str, dict[str, Any]] = {
         "description": "Ролик из текстового описания, фото не нужно",
         "kind": "video",
         "required_photos": 0,
-        "price_credits": 20,
+        "price_credits": 30,
         "cost_usd": 0.0,
         "ai_provider": "ByteDance Seedance",
         "prompt_limit": 10000,
@@ -439,19 +439,28 @@ DIRECT_AI_MODELS: dict[str, dict[str, Any]] = {
 #
 # Валюта приложения — коины, 1 коин = 1 кредит Kie.ai (kie.ai/pricing,
 # 1 кредит = $0.005). Базы ниже = цены Kie в кредитах при опорных параметрах
-# (множитель 1.0), по состоянию на 2026-11-28:
+# (множитель 1.0), по состоянию на 2026-12-05.
+#
+# ВАЖНО: «from X per second» в сводной таблице kie.ai/pricing — это САМЫЙ
+# дешёвый тариф модели (480p и/или ставка при референс-видео), реальный
+# биллинг наших сценариев обычно выше. Точный расход всё равно фиксируется
+# в recordInfo.creditsConsumed, и бэкенд сверяет баланс пользователя
+# с фактом (см. main.py, фоновая задача) — оценка здесь только для UI.
+#   - v1-pro: факт списания 30 кредитов за 720p 5с (6 кр/с); 480p = 2.8/6,
+#     1080p приближение 1.5;
+#   - seedance-2-5: без референс-видео 720p = 63 кр/с (дефолт разрешения
+#     у Kie), длительность авто ~5с -> 315; реальная длительность задачи
+#     может отличаться — покрывается сверкой creditsConsumed;
+#   - seedance-2 / -2-5-flash / -2-fast: точные тарифы не подтверждены,
+#     базы от «from» при ~5с — уточнить по первым генерациям;
 #   - per-second модели: base = ставка/с x длительность опорного клипа
 #     (kling 3.0 turbo 20.2/с x 5с = 101, kling 3.0 / omni 15.1/с x 5с = 76,
-#     seedance-2 / -2-5-flash 11.5/с, seedance-2-5 17/с, -2-fast 6.8/с —
-#     при предположении, что Seedance 2.x без полей генерирует ~5с;
-#     v1-pro: from 2.8/с это 480p, опорный 720p = 4/с x 5с = 20;
 #     pixverse 4.8/с x 5с, grok 2.4/с x ~6с = 14.4 -> 15);
 #   - per-video модели: base = цена Kie за опорный вариант
 #     (kling 2.6 63, wan 2.6 70, wan 2.5 60, hailuo 2.3 30 и 02 12,
 #     minimax-h3 4 за 1K; дефолт 2K -> 8);
 #   - veo-3-1: у единой модели тариф не выбирается, Kie биллит
-#     Lite 30 / Fast 60 / Quality 250-255 за 8с — поставлен Fast 720p = 60,
-#     сверить с фактическим списанием (recordInfo.creditsConsumed).
+#     Lite 30 / Fast 60 / Quality 250-255 за 8с — поставлен Fast 720p = 60.
 #
 # Формат: PRICE_RULES[model_id][имя_поля][значение_строкой] = множитель.
 # Отсутствующее значение = 1.0 (множителя нет).
@@ -492,11 +501,11 @@ PRICE_RULES: dict[str, dict[str, dict[str, float]]] = {
     },
     "bytedance/v1-pro-image-to-video": {
         "duration": {"5": 1.0, "10": 2.0},
-        "resolution": {"480p": 0.7, "720p": 1.0, "1080p": 1.5},
+        "resolution": {"480p": 0.47, "720p": 1.0, "1080p": 1.5},
     },
     "bytedance/v1-pro-text-to-video": {
         "duration": {"5": 1.0, "10": 2.0},
-        "resolution": {"480p": 0.7, "720p": 1.0, "1080p": 1.5},
+        "resolution": {"480p": 0.47, "720p": 1.0, "1080p": 1.5},
     },
     "wan/2-6-text-to-video": {
         "duration": {"5": 1.0, "10": 2.0, "15": 3.0},

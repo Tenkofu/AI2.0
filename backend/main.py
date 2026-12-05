@@ -625,7 +625,7 @@ async def process_generation(
 
         try:
             # --- 1. Генерация через AI API --------------------------------
-            video_url = await ai_service.generate_video(
+            video_url, credits_consumed = await ai_service.generate_video(
                 image_paths=photo_paths,
                 prompt=prompt,
                 api_key=api_key,
@@ -655,13 +655,44 @@ async def process_generation(
                 generation.id, generation.user_id, generation.price_paid,
             )
 
-            if cost_usd > 0:
+            # Сверка с фактическим списанием Kie.ai (1 коин = 1 кредит Kie).
+            # Оценка цены на клиенте может отличаться от реального расхода
+            # (непредсказуемая длительность, тарифы Kie) — корректируем баланс:
+            # переплата возвращается, недоплата доснимается (баланс может уйти
+            # в минус — пользователь уже потратил кредиты Kie).
+            if credits_consumed is not None:
+                delta = generation.price_paid - credits_consumed
+                delta_int = int(round(delta))
+                if delta_int != 0:
+                    await db.execute(
+                        update(User)
+                        .where(User.id == generation.user_id)
+                        .values(credits=User.credits + delta_int)
+                    )
+                    logger.info(
+                        "Сверка цены generation=%s: списано %s коинов, Kie израсходовал "
+                        "%s кредитов, баланс скорректирован на %+.2f коина",
+                        generation.id, generation.price_paid, credits_consumed, delta,
+                    )
+
+            # Расход в ai_ledger: по возможности фактический расход Kie.ai
+            # (1 кредит Kie = $0.005), иначе заявленная себестоимость шаблона
+            actual_cost_usd = (
+                round(credits_consumed * 0.005, 4)
+                if credits_consumed is not None else cost_usd
+            )
+            if actual_cost_usd > 0:
                 db.add(
                     AiLedger(
                         ai_provider=ai_provider,
                         operation_type="expense",
-                        amount=cost_usd,
-                        description=f"Генерация #{generation.id} (user {telegram_id})",
+                        amount=actual_cost_usd,
+                        description=(
+                            f"Генерация #{generation.id} (user {telegram_id}), "
+                            f"факт Kie: {credits_consumed} кр."
+                            if credits_consumed is not None
+                            else f"Генерация #{generation.id} (user {telegram_id})"
+                        ),
                     )
                 )
 

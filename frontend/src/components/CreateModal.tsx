@@ -222,12 +222,16 @@ export default function CreateModal({ template, credits, onClose, onSubmit, fiel
         )}
         {template.description && <p className="text-sm opacity-70">{template.description}</p>}
 
-        {/* Цена: для моделей «ИИ» пересчитывается при смене параметров */}
+        {/* Цена: для моделей «ИИ» пересчитывается при смене параметров.
+            Финальная цена сверяется с фактическим списанием Kie.ai
+            (creditsConsumed) — см. фоновую задачу бэкенда */}
         <p className="text-sm text-center">
           Стоимость: <span className="font-semibold">🪙 {price}</span>
-          {priceRules && Object.keys(priceRules).length > 0 && (
-            <span className="block text-xs opacity-40">зависит от выбранных параметров</span>
-          )}
+          <span className="block text-xs opacity-40">
+            {Object.keys(priceRules ?? {}).length > 0
+              ? 'зависит от выбранных параметров; итог — по факту списания Kie.ai'
+              : 'итог — по факту списания Kie.ai'}
+          </span>
         </p>
 
         {/* Памятка для лучшего результата — только для фото-шаблонов */}
