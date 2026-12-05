@@ -86,6 +86,7 @@ async def generate_video(
     ai_provider: str = "Kie.ai",
     reference_video_url: str | None = None,
     model_id: str | None = None,
+    extra_params: dict[str, Any] | None = None,
 ) -> str:
     """
     Диспетчер: mock или реальный Kie.ai.
@@ -102,6 +103,9 @@ async def generate_video(
                              типа kling-2.6/motion-control).
         model_id:            ID модели Kie.ai, например
                              "kling-2.6/image-to-video". Пусто -> DEFAULT_MODEL_ID.
+        extra_params:        пользовательские параметры модели (вкладка «ИИ»),
+                             накладываются поверх базового input; защищённые
+                             поля (prompt, фото/видео-слоты) игнорируются.
 
     Returns:
         Прямая ссылка на готовое mp4-видео.
@@ -137,6 +141,7 @@ async def generate_video(
         image_paths=image_paths,
         prompt=prompt,
         reference_video_url=reference_video_url,
+        extra_params=extra_params,
     )
 
 
@@ -234,7 +239,7 @@ async def _upload_file_kie(path_or_url: str, api_key: str) -> str:
 # Формирование input по формату конкретной модели Kie.ai
 # ---------------------------------------------------------------------------
 
-def _build_kie_input(
+def _build_kie_input_base(
     model_id: str,
     prompt: str,
     image_urls: list[str],
@@ -312,6 +317,34 @@ def _build_kie_input(
     return inp
 
 
+# Поля, которые клиент НЕ может переопределить через extra_params:
+# prompt и все фото/видео-слоты формирует только _build_kie_input_base.
+_PROTECTED_INPUT_KEYS = frozenset({
+    "prompt", "image_urls", "image_url", "input_urls", "video_urls",
+    "kling_elements", "reference_image_urls", "reference_video_urls",
+})
+
+
+def _build_kie_input(
+    model_id: str,
+    prompt: str,
+    image_urls: list[str],
+    video_url: str | None,
+    extra_params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """
+    Обёртка над _build_kie_input_base: применяет пользовательские параметры
+    модели (вкладка «ИИ») поверх базового input. Защищённые поля — prompt
+    и все фото/видео-слоты — перезаписать нельзя.
+    """
+    inp = _build_kie_input_base(model_id, prompt, image_urls, video_url)
+    if extra_params:
+        inp.update({
+            k: v for k, v in extra_params.items() if k not in _PROTECTED_INPUT_KEYS
+        })
+    return inp
+
+
 def supports_reference_video(model_id: str) -> bool:
     """
     True, если _build_kie_input РЕАЛЬНО передаёт video_url в Kie.ai
@@ -374,6 +407,7 @@ async def generate_video_kie(
     image_paths: list[str],
     prompt: str,
     reference_video_url: str | None = None,
+    extra_params: dict[str, Any] | None = None,
 ) -> str:
     """
     Полный цикл Kie.ai Unified Jobs API:
@@ -397,7 +431,7 @@ async def generate_video_kie(
 
     payload: dict[str, Any] = {
         "model": model_id,
-        "input": _build_kie_input(model_id, prompt, image_urls, video_url),
+        "input": _build_kie_input(model_id, prompt, image_urls, video_url, extra_params),
     }
 
     async with httpx.AsyncClient(timeout=120) as client:

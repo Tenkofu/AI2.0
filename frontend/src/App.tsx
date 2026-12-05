@@ -128,15 +128,16 @@ export default function App() {
   }, [authState, refreshHistory])
 
   /** Отправка генерации: фото (для фото-моделей) или промпт (для текстовых).
-   *  Источник — выбранный трендовый шаблон ИЛИ модель ИИ из вкладки «ИИ». */
+   *  Источник — выбранный трендовый шаблон ИЛИ модель ИИ из вкладки «ИИ».
+   *  params — Input-поля модели (вкладка «ИИ»), уходят в model_params. */
   const handleSubmit = useCallback(
-    async (photos: File[], userPrompt?: string) => {
+    async (photos: File[], userPrompt?: string, params?: Record<string, unknown>) => {
       if (!selected && !selectedAi) return
       setSubmitting(true)
       setToast(null)
       try {
         const res = selectedAi
-          ? await generateVideo(null, photos, userPrompt, selectedAi.model_id)
+          ? await generateVideo(null, photos, userPrompt, selectedAi.model_id, params)
           : await generateVideo(selected!.id, photos, userPrompt)
         setTaskId(res.task_id)
         setSelected(null)
@@ -446,6 +447,7 @@ export default function App() {
           }}
           credits={credits}
           onClose={() => setSelectedAi(null)}
+          fields={selectedAi.fields}
           onSubmit={handleSubmit}
           notify={(msg) => {
             setToast(msg)

@@ -93,12 +93,15 @@ export async function fetchAiModels(): Promise<AiModel[]> {
  * так их ждёт FastAPI (list[UploadFile]).
  * userPrompt — промпт клиента для моделей без фото (required_photos = 0);
  * для фото-моделей не отправляется.
+ * modelParams — параметры модели из формы вкладки «ИИ» (Input-поля Kie.ai);
+ * уходят одной JSON-строкой в поле model_params.
  */
 export async function generateVideo(
   templateId: number | null,
   photos: File[],
   userPrompt?: string,
   aiModelId?: string,
+  modelParams?: Record<string, unknown>,
 ): Promise<GenerateResponse> {
   const form = new FormData()
   if (aiModelId) {
@@ -109,6 +112,9 @@ export async function generateVideo(
   for (const photo of photos) form.append('photo', photo)
   const prompt = (userPrompt ?? '').trim()
   if (prompt) form.append('user_prompt', prompt)
+  if (modelParams && Object.keys(modelParams).length > 0) {
+    form.append('model_params', JSON.stringify(modelParams))
+  }
 
   const res = await fetch(`${API_URL}/api/generate`, {
     method: 'POST',

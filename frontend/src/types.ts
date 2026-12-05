@@ -85,6 +85,23 @@ export interface TemplateAdmin {
   is_low_quality: boolean     // >=3 оценок и средняя < 6.0
 }
 
+// Описание одного Input-поля модели (как форма на kie.ai)
+export interface ModelFieldDef {
+  name: string                // имя поля в input задачи createTask
+  label: string               // подпись на русском
+  type: 'select' | 'boolean' | 'number' | 'text'
+  options?: string[]          // допустимые значения для select
+  default?: string | number | boolean | null
+  ui?: 'select' | 'segmented' // segmented — кнопки-чипсы вместо dropdown
+  hint?: string               // серая подсказка под полем
+  required?: boolean
+  min?: number                // для number
+  max?: number
+  integer?: boolean
+  placeholder?: string        // для text
+  char_limit?: number         // максимум символов для text
+}
+
 // GET /api/ai-models — модель ИИ для прямого использования (вкладка «ИИ»)
 export interface AiModel {
   model_id: string            // ID модели Kie.ai (fal_model_id)
@@ -93,6 +110,8 @@ export interface AiModel {
   kind: 'video' | 'image'     // тип результата генерации
   required_photos: number     // 0 — генерация только по промпту
   price_credits: number
+  provider: string            // провайдер (напр. 'Kling', 'MiniMax')
+  fields: ModelFieldDef[]     // Input-поля для формы генерации
 }
 
 // POST/PUT /api/admin/templates — все поля необязательны

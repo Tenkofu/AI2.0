@@ -7,6 +7,7 @@ Pydantic-схемы отвечают на вопросы:
 Они автоматически конвертируют типы и отбрасывают лишние поля.
 """
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
@@ -152,6 +153,8 @@ class AiModelResponse(BaseModel):
     kind: str                         # 'video' | 'image' — тип результата
     required_photos: int              # 0 — генерация только по промпту
     price_credits: int                # цена генерации в кредитах
+    provider: str = ""                # провайдер (напр. 'Kling', 'MiniMax')
+    fields: list[dict[str, Any]] = []  # Input-поля модели для формы клиента
 
 
 class LedgerEntry(BaseModel):

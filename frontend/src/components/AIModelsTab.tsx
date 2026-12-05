@@ -59,6 +59,7 @@ export default function AIModelsTab({ onSelect }: Props) {
                 <p className="text-[11px] opacity-60">
                   {m.kind === 'image' ? 'картинка' : 'видео'}
                   {m.required_photos === 0 ? ' · по описанию' : ' · по фото'}
+                  {m.provider ? ` · ${m.provider}` : ''}
                 </p>
               </div>
             </div>

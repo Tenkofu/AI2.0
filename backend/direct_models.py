@@ -1,0 +1,518 @@
+"""
+direct_models.py — каталог ИИ для ПРЯМОГО использования (вкладка «ИИ» на
+фронтенде) и валидация их параметров.
+
+Каждая модель описывает свой набор Input-полей (как форма на kie.ai):
+  name        — имя поля, ровно как в input задачи createTask;
+  label       — подпись на русском для формы;
+  type        — 'select' | 'boolean' | 'number' | 'text';
+  options     — допустимые значения для select;
+  default     — значение по умолчанию (уходит в форму клиента);
+  ui          — 'select' (dropdown) | 'segmented' (кнопки-чипсы);
+  hint        — серая подсказка под полем;
+  min/max/integer — ограничения для number;
+  char_limit  — максимум символов для text;
+  placeholder — пример для пустого поля.
+
+Поля формируются по docs.kie.ai (разделы Market -> Image/Video Models);
+значения по умолчанию совпадают с тем, что _build_kie_input уже отправляет.
+Промпт в fields НЕ входит: он идёт отдельным полем user_prompt.
+
+Чтобы добавить модель в меню «ИИ»: допишите запись в DIRECT_AI_MODELS.
+Ключ — точный ID модели Kie.ai. НЕ добавляйте сюда модели, которым нужен
+референс-видео администратора (kling-2.6/motion-control, kling-4.0 flash):
+без него генерация бессмысленна.
+"""
+from typing import Any
+
+
+def _select(name: str, label: str, options: list[str], default: str, hint: str = "", ui: str = "select") -> dict:
+    return {"name": name, "label": label, "type": "select", "options": options,
+            "default": default, "ui": ui, "hint": hint}
+
+
+def _bool(name: str, label: str, default: bool, hint: str = "") -> dict:
+    return {"name": name, "label": label, "type": "boolean", "default": default, "hint": hint}
+
+
+def _num(name: str, label: str, *, default: int | float | None = None, minimum: float | None = None,
+         maximum: float | None = None, integer: bool = False, hint: str = "", placeholder: str = "") -> dict:
+    d: dict[str, Any] = {"name": name, "label": label, "type": "number", "integer": integer, "hint": hint}
+    if default is not None:
+        d["default"] = default
+    if minimum is not None:
+        d["min"] = minimum
+    if maximum is not None:
+        d["max"] = maximum
+    if placeholder:
+        d["placeholder"] = placeholder
+    return d
+
+
+def _text(name: str, label: str, *, char_limit: int | None = None, hint: str = "", placeholder: str = "") -> dict:
+    d: dict[str, Any] = {"name": name, "label": label, "type": "text", "hint": hint}
+    if char_limit is not None:
+        d["char_limit"] = char_limit
+    if placeholder:
+        d["placeholder"] = placeholder
+    return d
+
+
+# Подсказки-константы (переиспользуются в нескольких моделях)
+H_DURATION = "Длительность ролика в секундах"
+H_AR_VIDEO = "Соотношение сторон кадра"
+H_SOUND = "Сгенерировать звук к ролику (у Kie.ai удваивает цену генерации)"
+H_RESOLUTION = "Разрешение результата"
+H_SEED = "Seed для повторяемого результата; -1 или пусто — случайный"
+
+ASPECT_KLING = ["1:1", "16:9", "9:16"]
+ASPECT_WIDE = ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
+
+DIRECT_AI_MODELS: dict[str, dict[str, Any]] = {
+    # ------------------------------------------------------------------ image
+    "minimax-h3/text-to-image": {
+        "name": "MiniMax H3",
+        "description": "Генерация изображения из текста: опишите, что нужно — модель нарисует",
+        "kind": "image",
+        "required_photos": 0,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "MiniMax",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("aspect_ratio", "Соотношение сторон",
+                    ["auto", "1:1", "5:4", "4:3", "3:2", "16:9", "21:9", "4:5", "3:4", "2:3", "9:16"],
+                    "auto", "auto — модель сама подберёт формат под промпт"),
+            _select("resolution", "Разрешение", ["1K", "2K", "4K"], "2K",
+                    "1K ~ 1 Мп, 2K ~ 4 Мп, 4K ~ 16 Мп", ui="segmented"),
+            _num("width", "Ширина (px)", minimum=1, maximum=8192, integer=True,
+                 placeholder="напр. 1920", hint="Задаётся ВМЕСТЕ с высотой; заменяет формат и разрешение"),
+            _num("height", "Высота (px)", minimum=1, maximum=8192, integer=True,
+                 placeholder="напр. 1080", hint="Задаётся ВМЕСТЕ с шириной"),
+            _bool("expand_prompt", "Расширять промпт", True,
+                  "Модель перепишет промпт в детальное описание — обычно улучшает результат"),
+            _select("output_format", "Формат файла", ["png", "jpeg"], "png", ui="segmented"),
+            _num("seed", "Seed", minimum=0, maximum=2147483647, integer=True, hint=H_SEED),
+        ],
+    },
+    # ------------------------------------------------------------------ kling
+    "kling-2.6/text-to-video": {
+        "name": "Kling 2.6 — текст → видео",
+        "description": "Ролик из описания, со звуком или без",
+        "kind": "video",
+        "required_photos": 0,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "Kling",
+        "prompt_limit": 2500,
+        "fields": [
+            _select("duration", "Длительность", ["5", "10"], "5", H_DURATION, ui="segmented"),
+            _select("aspect_ratio", "Соотношение сторон", ASPECT_KLING, "9:16", H_AR_VIDEO),
+            _bool("sound", "Звук", False, H_SOUND),
+            _text("negative_prompt", "Negative prompt", char_limit=2000,
+                  placeholder="чего не должно быть в кадре", hint="Необязательно"),
+        ],
+    },
+    "kling-2.6/image-to-video": {
+        "name": "Kling 2.6 — фото → видео",
+        "description": "Одно фото «оживает» по промпту",
+        "kind": "video",
+        "required_photos": 1,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "Kling",
+        "prompt_limit": 2500,
+        "fields": [
+            _select("duration", "Длительность", ["5", "10"], "5", H_DURATION, ui="segmented"),
+            _bool("sound", "Звук", False, H_SOUND),
+            _text("negative_prompt", "Negative prompt", char_limit=2000,
+                  placeholder="чего не должно быть в кадре", hint="Необязательно"),
+        ],
+    },
+    "kling/v3-turbo-text-to-video": {
+        "name": "Kling V3 Turbo — текст → видео",
+        "description": "Быстрая генерация ролика из текста, разрешение до 1080p",
+        "kind": "video",
+        "required_photos": 0,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "Kling",
+        "prompt_limit": 2500,
+        "fields": [
+            _select("duration", "Длительность", ["3", "5", "10", "15"], "5", H_DURATION),
+            _select("aspect_ratio", "Соотношение сторон", ASPECT_KLING, "9:16", H_AR_VIDEO),
+            _select("resolution", "Разрешение", ["720p", "1080p"], "720p", H_RESOLUTION, ui="segmented"),
+        ],
+    },
+    "kling/v3-turbo-image-to-video": {
+        "name": "Kling V3 Turbo — фото → видео",
+        "description": "Быстрее и дешевле Kling 2.6, одно фото",
+        "kind": "video",
+        "required_photos": 1,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "Kling",
+        "prompt_limit": 2500,
+        "fields": [
+            _select("duration", "Длительность", ["3", "5", "10", "15"], "5", H_DURATION),
+            _select("resolution", "Разрешение", ["720p", "1080p"], "720p", H_RESOLUTION, ui="segmented"),
+        ],
+    },
+    "kling-3.0/video": {
+        "name": "Kling 3.0 — текст → видео",
+        "description": "Флагман Kling: высокое качество, режимы std/pro/4K",
+        "kind": "video",
+        "required_photos": 0,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "Kling",
+        "prompt_limit": 2500,
+        "fields": [
+            _select("mode", "Режим качества", ["std", "pro", "4K"], "std",
+                    "std — базовое, pro — высокое, 4K — максимальное разрешение", ui="segmented"),
+            _select("duration", "Длительность", ["3", "5", "10", "15"], "5", H_DURATION),
+            _select("aspect_ratio", "Соотношение сторон", ASPECT_KLING, "9:16", H_AR_VIDEO),
+            _bool("sound", "Звук", False, H_SOUND),
+        ],
+    },
+    "kling-3.0-omni/image-to-video": {
+        "name": "Kling 3.0 Omni — фото → видео",
+        "description": "Мультимодальная Omni: одно фото как первый кадр",
+        "kind": "video",
+        "required_photos": 1,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "Kling",
+        "prompt_limit": 2500,
+        "fields": [
+            _select("duration", "Длительность", ["3", "5", "10", "15"], "5", H_DURATION),
+            _select("resolution", "Разрешение", ["720p", "1080p"], "720p", H_RESOLUTION, ui="segmented"),
+        ],
+    },
+    # -------------------------------------------------------------- bytedance
+    "bytedance/seedance-2-5-flash": {
+        "name": "Seedance 2.5 Flash",
+        "description": "Быстрая и дешёвая: ролик по фото и описанию",
+        "kind": "video",
+        "required_photos": 1,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "ByteDance Seedance",
+        "prompt_limit": 5000,
+        "fields": [],
+    },
+    "bytedance/seedance-2-5": {
+        "name": "Seedance 2.5",
+        "description": "Полновесная Seedance 2.5: качество выше Flash",
+        "kind": "video",
+        "required_photos": 1,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "ByteDance Seedance",
+        "prompt_limit": 5000,
+        "fields": [],
+    },
+    "bytedance/seedance-2": {
+        "name": "Seedance 2.0",
+        "description": "Мультимодальные референсы: фото в ролике по описанию",
+        "kind": "video",
+        "required_photos": 1,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "ByteDance Seedance",
+        "prompt_limit": 5000,
+        "fields": [],
+    },
+    "bytedance/seedance-2-fast": {
+        "name": "Seedance 2.0 Fast",
+        "description": "Ускоренная версия Seedance 2.0",
+        "kind": "video",
+        "required_photos": 1,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "ByteDance Seedance",
+        "prompt_limit": 5000,
+        "fields": [],
+    },
+    "bytedance/v1-pro-image-to-video": {
+        "name": "Seedance V1 Pro — фото → видео",
+        "description": "Классическая Seedance: одно фото оживает по промпту",
+        "kind": "video",
+        "required_photos": 1,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "ByteDance Seedance",
+        "prompt_limit": 10000,
+        "fields": [
+            _select("resolution", "Разрешение", ["480p", "720p", "1080p"], "720p", H_RESOLUTION),
+            _select("duration", "Длительность", ["5", "10"], "5", H_DURATION, ui="segmented"),
+            _bool("camera_fixed", "Зафиксировать камеру", False,
+                  "Камера стоит на месте — движение только в кадре"),
+            _num("seed", "Seed", minimum=-1, maximum=2147483647, integer=True, hint=H_SEED),
+        ],
+    },
+    "bytedance/v1-pro-text-to-video": {
+        "name": "Seedance V1 Pro — текст → видео",
+        "description": "Ролик из текстового описания, фото не нужно",
+        "kind": "video",
+        "required_photos": 0,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "ByteDance Seedance",
+        "prompt_limit": 10000,
+        "fields": [
+            _select("aspect_ratio", "Соотношение сторон", ASPECT_WIDE, "9:16", H_AR_VIDEO),
+            _select("resolution", "Разрешение", ["480p", "720p", "1080p"], "720p", H_RESOLUTION),
+            _select("duration", "Длительность", ["5", "10"], "5", H_DURATION, ui="segmented"),
+            _bool("camera_fixed", "Зафиксировать камеру", False,
+                  "Камера стоит на месте — движение только в кадре"),
+            _num("seed", "Seed", minimum=-1, maximum=2147483647, integer=True, hint=H_SEED),
+        ],
+    },
+    # ----------------------------------------------------------------- google
+    "veo-3-1": {
+        "name": "Veo 3.1 — фото → видео",
+        "description": "Google Veo: сама придумывает и генерирует звук по сцене",
+        "kind": "video",
+        "required_photos": 1,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "Google Veo",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("aspect_ratio", "Соотношение сторон", ["16:9", "9:16"], "9:16", H_AR_VIDEO),
+        ],
+    },
+    # -------------------------------------------------------------------- wan
+    "wan/2-6-text-to-video": {
+        "name": "Wan 2.6 — текст → видео",
+        "description": "Ролик из текстового описания, фото не нужно",
+        "kind": "video",
+        "required_photos": 0,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "Alibaba Wan",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("duration", "Длительность", ["5", "10", "15"], "5", H_DURATION, ui="segmented"),
+            _select("resolution", "Разрешение", ["720p", "1080p"], "720p", H_RESOLUTION, ui="segmented"),
+        ],
+    },
+    "wan/2-6-image-to-video": {
+        "name": "Wan 2.6 — фото → видео",
+        "description": "Одно фото, хорошо держит лицо и текст на экране",
+        "kind": "video",
+        "required_photos": 1,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "Alibaba Wan",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("duration", "Длительность", ["5", "10", "15"], "5", H_DURATION, ui="segmented"),
+            _select("resolution", "Разрешение", ["720p", "1080p"], "720p", H_RESOLUTION, ui="segmented"),
+        ],
+    },
+    "wan/2-5-image-to-video": {
+        "name": "Wan 2.5 — фото → видео",
+        "description": "Одно фото, дешёвая альтернатива Kling",
+        "kind": "video",
+        "required_photos": 1,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "Alibaba Wan",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("duration", "Длительность", ["5", "10"], "5", H_DURATION, ui="segmented"),
+            _select("resolution", "Разрешение", ["720p", "1080p"], "720p", H_RESOLUTION, ui="segmented"),
+            _num("seed", "Seed", minimum=-1, maximum=2147483647, integer=True, hint=H_SEED),
+        ],
+    },
+    # ----------------------------------------------------------------- hailuo
+    "hailuo/2-3-image-to-video-pro": {
+        "name": "Hailuo 2.3 Pro — фото → видео",
+        "description": "Одно фото, плавная физика движений",
+        "kind": "video",
+        "required_photos": 1,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "MiniMax Hailuo",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("duration", "Длительность", ["6", "10"], "6", H_DURATION, ui="segmented"),
+            _select("resolution", "Разрешение", ["768P", "1080P"], "768P", H_RESOLUTION, ui="segmented"),
+        ],
+    },
+    "hailuo/02-text-to-video-standard": {
+        "name": "Hailuo 02 Standard — текст → видео",
+        "description": "Видео из текстового описания, фото не нужно",
+        "kind": "video",
+        "required_photos": 0,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "MiniMax Hailuo",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("duration", "Длительность", ["6", "10"], "6", H_DURATION, ui="segmented"),
+        ],
+    },
+    # ------------------------------------------------------------------- grok
+    "grok-imagine/text-to-video": {
+        "name": "Grok Imagine — текст → видео",
+        "description": "«Вирусный» ролик из текстового описания, фото не нужно",
+        "kind": "video",
+        "required_photos": 0,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "Grok Imagine",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("aspect_ratio", "Соотношение сторон",
+                    ["2:3", "3:2", "1:1", "16:9", "9:16"], "9:16", H_AR_VIDEO),
+            _select("mode", "Стиль движения", ["fun", "normal", "spicy"], "normal",
+                    "fun — игривое, normal — сбалансированное, spicy — интенсивное"),
+        ],
+    },
+    "grok-imagine/image-to-video": {
+        "name": "Grok Imagine — фото → видео",
+        "description": "Одно фото, динамичные «вирусные» движения",
+        "kind": "video",
+        "required_photos": 1,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "Grok Imagine",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("mode", "Стиль движения", ["fun", "normal"], "normal",
+                    "Для генерации с фото режим spicy недоступен у Kie.ai"),
+        ],
+    },
+    # --------------------------------------------------------------- pixverse
+    "pixverse-v6-max/text-to-video": {
+        "name": "PixVerse V6 Max — текст → видео",
+        "description": "Эффектный ролик из текстового описания",
+        "kind": "video",
+        "required_photos": 0,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "PixVerse",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("aspect_ratio", "Соотношение сторон",
+                    ["16:9", "4:3", "1:1", "3:4", "9:16", "2:3", "3:2", "21:9"], "9:16", H_AR_VIDEO),
+            _select("quality", "Разрешение", ["360p", "540p", "720p", "1080p"], "720p", H_RESOLUTION),
+            _num("duration", "Длительность (с)", default=5, minimum=1, maximum=15, integer=True,
+                 hint="PixVerse V6 Max поддерживает 1–15 секунд"),
+            _bool("generate_audio_switch", "Сгенерировать звук", False,
+                  "Нативный звук, синхронизированный с видео"),
+            _num("seed", "Seed", minimum=0, maximum=2147483647, integer=True, hint=H_SEED),
+        ],
+    },
+    "pixverse-v6-max/image-to-video": {
+        "name": "PixVerse V6 Max — фото → видео",
+        "description": "Одно фото как первый кадр, эффекты и переходы",
+        "kind": "video",
+        "required_photos": 1,
+        "price_credits": 1,
+        "cost_usd": 0.0,
+        "ai_provider": "PixVerse",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("quality", "Разрешение", ["360p", "540p", "720p", "1080p"], "720p", H_RESOLUTION),
+            _num("duration", "Длительность (с)", default=5, minimum=1, maximum=15, integer=True,
+                 hint="PixVerse V6 Max поддерживает 1–15 секунд"),
+            _bool("generate_audio_switch", "Сгенерировать звук", False,
+                  "Нативный звук, синхронизированный с видео"),
+            _num("seed", "Seed", minimum=0, maximum=2147483647, integer=True, hint=H_SEED),
+        ],
+    },
+}
+
+
+def validate_model_params(model_id: str, raw: Any) -> dict[str, Any]:
+    """
+    Приводит присланные клиентом параметры к схеме модели.
+
+    - неизвестные поля молча отбрасываются (клиент может отставать от схемы);
+    - пустые значения (None, '') пропускаются — поле просто не уходит в Kie.ai;
+    - тип приводится: select строго из options, boolean — из bool/'true'/'false'/1/0,
+      number — число с проверкой min/max (и округлением до int при integer);
+    - текст обрезается по char_limit.
+
+    Ошибка валидации -> ValueError с сообщением для клиента (эндпоинт
+    превращает её в 400). Возвращает dict готовых параметров для input.
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("model_params должен быть JSON-объектом")
+
+    info = DIRECT_AI_MODELS.get(model_id)
+    if info is None:
+        raise ValueError("Эта модель недоступна для прямого использования")
+
+    fields = {f["name"]: f for f in info.get("fields", [])}
+    out: dict[str, Any] = {}
+
+    for key, value in raw.items():
+        field = fields.get(key)
+        if field is None or value is None or value == "":
+            continue  # неизвестное или пустое — не отправляем
+        ftype = field.get("type")
+
+        if ftype == "select":
+            sval = str(value)
+            if sval not in (field.get("options") or []):
+                raise ValueError(
+                    f"Недопустимое значение «{sval}» для поля «{field.get('label', key)}»"
+                )
+            out[key] = sval
+
+        elif ftype == "boolean":
+            if isinstance(value, bool):
+                out[key] = value
+            elif isinstance(value, (int, float)) and value in (0, 1):
+                out[key] = bool(value)
+            elif isinstance(value, str) and value.lower() in ("true", "false"):
+                out[key] = value.lower() == "true"
+            else:
+                raise ValueError(f"Поле «{field.get('label', key)}» должно быть true/false")
+
+        elif ftype == "number":
+            if isinstance(value, bool):  # bool — подкласс int, отсекаем явно
+                raise ValueError(f"Поле «{field.get('label', key)}» должно быть числом")
+            try:
+                num = float(value)
+            except (TypeError, ValueError):
+                raise ValueError(f"Поле «{field.get('label', key)}» должно быть числом") from None
+            if num != num or num in (float("inf"), float("-inf")):
+                raise ValueError(f"Поле «{field.get('label', key)}» должно быть числом")
+            if field.get("integer"):
+                num = int(num)
+            if field.get("min") is not None and num < field["min"]:
+                raise ValueError(
+                    f"Поле «{field.get('label', key)}»: минимум {field['min']}"
+                )
+            if field.get("max") is not None and num > field["max"]:
+                raise ValueError(
+                    f"Поле «{field.get('label', key)}»: максимум {field['max']}"
+                )
+            out[key] = num
+
+        else:  # text
+            sval = str(value)
+            limit = field.get("char_limit")
+            if limit and len(sval) > limit:
+                raise ValueError(
+                    f"Поле «{field.get('label', key)}»: максимум {limit} символов"
+                )
+            out[key] = sval
+
+    # Ширина/высота MiniMax H3: задаются только парой и заменяют собой
+    # aspect_ratio/resolution (так же ведёт себя форма kie.ai)
+    if "width" in out or "height" in out:
+        if not ("width" in out and "height" in out):
+            raise ValueError("Ширина и высота задаются вместе (или оставьте оба поля пустыми)")
+        out.pop("aspect_ratio", None)
+        out.pop("resolution", None)
+
+    return out

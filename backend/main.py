@@ -13,6 +13,7 @@ main.py — точка входа: приложение FastAPI и все HTTP-�
 Запуск в разработке:
     uvicorn main:app --reload --port 8000
 """
+import json
 import logging
 import os
 import shutil
@@ -60,21 +61,12 @@ REFERENCE_DIR.mkdir(parents=True, exist_ok=True)
 
 # ---------------------------------------------------------------------------
 # Каталог ИИ для ПРЯМОГО использования (меню «ИИ» на фронтенде, GET /api/ai-models).
-# Ключ — ID модели Kie.ai; при генерации по model_id под неё автоматически
-# создаётся СИСТЕМНЫЙ шаблон (is_system=True, скрыт из галереи трендов),
-# а цена берётся из этого системного шаблона (админ может поменять в админке).
-# Чтобы добавить модель в меню «ИИ» — допишите запись сюда.
-DIRECT_AI_MODELS: dict[str, dict] = {
-    "minimax-h3/text-to-image": {
-        "name": "MiniMax H3",
-        "description": "Генерация изображения из текста: опишите, что нужно — модель нарисует",
-        "kind": "image",
-        "required_photos": 0,
-        "price_credits": 1,
-        "cost_usd": 0.0,
-        "ai_provider": "MiniMax",
-    },
-}
+# Описания моделей, их Input-поля и валидация параметров — в direct_models.py.
+# При генерации по model_id под модель автоматически создаётся СИСТЕМНЫЙ
+# шаблон (is_system=True, скрыт из галереи трендов), а цена берётся из этого
+# системного шаблона (админ может поменять в админке).
+# ---------------------------------------------------------------------------
+from direct_models import DIRECT_AI_MODELS, validate_model_params  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -319,6 +311,8 @@ async def list_ai_models(db: AsyncSession = Depends(get_db)):
             kind=info["kind"],
             required_photos=info["required_photos"],
             price_credits=system_prices.get(model_id, info["price_credits"]),
+            fields=info.get("fields", []),
+            provider=info.get("ai_provider", ""),
         )
         for model_id, info in DIRECT_AI_MODELS.items()
     ]
@@ -336,6 +330,7 @@ async def generate(
     model_id: str | None = Form(None),     # прямое использование ИИ (меню «ИИ»)
     photos: list[UploadFile] | None = File(None, alias="photo"),  # 0-3 фото, поле 'photo'
     user_prompt: str | None = Form(None),  # промпт клиента (обязателен для шаблонов без фото)
+    model_params: str | None = Form(None),  # параметры модели «ИИ» (JSON со вкладки «ИИ»)
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -426,6 +421,26 @@ async def generate(
         if template is None:
             raise HTTPException(status_code=404, detail="Шаблон не найден")
 
+    # 3.5. Параметры модели (вкладка «ИИ»): JSON клиента -> валидация по схеме.
+    #      Неизвестные/пустые поля отбрасываются, неверные типы/значения — 400.
+    model_params_raw = model_params  # JSON-строка из формы; ниже перезаписываем dict'ом
+    model_params: dict = {}
+    if model_id is not None and model_params_raw:
+        try:
+            parsed = json.loads(model_params_raw)
+        except json.JSONDecodeError:
+            raise HTTPException(
+                status_code=400, detail="Параметры модели заданы неверно"
+            )
+        if not isinstance(parsed, dict):
+            raise HTTPException(
+                status_code=400, detail="Параметры модели заданы неверно"
+            )
+        try:
+            model_params = validate_model_params(model_id, parsed)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
     # 4. Промпт: приоритет у введённого клиентом (шаблоны «только текст»),
     #    иначе — промпт и описание шаблона, как раньше
     prompt = (user_prompt or "").strip()
@@ -434,6 +449,14 @@ async def generate(
             status_code=400,
             detail="Промпт слишком длинный: максимум 5000 символов",
         )
+    # У отдельных моделей свой лимит промпта (напр. Kling — 2500 символов)
+    if model_id is not None:
+        prompt_limit = DIRECT_AI_MODELS[model_id].get("prompt_limit", 5000)
+        if len(prompt) > prompt_limit:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Промпт слишком длинный: максимум {prompt_limit} символов для этой модели",
+            )
     if not prompt:
         prompt = f"{template.prompt}. {template.description or ''}".strip()
     # Фолбэк-формула при пустых промпте и описании шаблона даёт точку —
@@ -529,6 +552,7 @@ async def generate(
         prompt=prompt,
         cost_usd=template.cost_usd,
         ai_provider=template.ai_provider,
+        model_params=model_params,
     )
 
     return {"status": "processing", "task_id": str(generation.id)}
@@ -545,6 +569,7 @@ async def process_generation(
     prompt: str,
     cost_usd: float,
     ai_provider: str,
+    model_params: dict | None = None,
 ) -> None:
     """
     Выполняется В ФОНЕ после ответа клиенту.
@@ -585,6 +610,7 @@ async def process_generation(
                 ai_provider=ai_provider,
                 reference_video_url=reference_video_url,
                 model_id=template.fal_model_id if template else None,
+                extra_params=model_params,
             )
 
             # --- 2. Фиксируем успех: total_spent + расход в ai_ledger ------

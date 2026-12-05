@@ -5,16 +5,20 @@
  * и хватает кредитов (price_credits).
  * Шаблоны с required_photos = 0 (text-to-video / text-to-image модели)
  * вместо слотов фото показывают обязательный ввод промпта.
+ * Для прямого использования ИИ (вкладка «ИИ») рисует Input-поля модели
+ * (fields): dropdown / сегментированные кнопки / тумблеры / числа / текст.
  */
 import { useRef, useState } from 'react'
 import { haptic } from '../telegram'
-import type { Template } from '../types'
+import type { ModelFieldDef, Template } from '../types'
 
 interface Props {
   template: Template
   credits: number
   onClose: () => void
-  onSubmit: (photos: File[], userPrompt?: string) => void
+  onSubmit: (photos: File[], userPrompt?: string, params?: Record<string, unknown>) => void
+  /** Input-поля модели ИИ (вкладка «ИИ»); для трендовых шаблонов не задаётся */
+  fields?: ModelFieldDef[]
   /** Показ всплывающего уведомления на уровне приложения */
   notify?: (message: string) => void
 }
@@ -24,7 +28,16 @@ const MAX_PHOTO_MB = 10
 /** Максимум символов промпта (лимит Kie.ai для text-to-image моделей) */
 const MAX_PROMPT_LENGTH = 5000
 
-export default function CreateModal({ template, credits, onClose, onSubmit, notify }: Props) {
+/** Значения формы из default полей модели (null/undefined — не заполняем) */
+function defaultParams(fields: ModelFieldDef[] | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const f of fields ?? []) {
+    if (f.default !== null && f.default !== undefined) out[f.name] = f.default
+  }
+  return out
+}
+
+export default function CreateModal({ template, credits, onClose, onSubmit, fields, notify }: Props) {
   // Массив файлов длиной required_photos; null — слот ещё не заполнен
   const [photos, setPhotos] = useState<(File | null)[]>(
     Array(template.required_photos).fill(null),
@@ -34,6 +47,8 @@ export default function CreateModal({ template, credits, onClose, onSubmit, noti
   )
   // Промпт клиента — обязателен для шаблонов без фото
   const [userPrompt, setUserPrompt] = useState('')
+  // Параметры модели «ИИ» (Input-поля Kie.ai), стартуют из default полей
+  const [params, setParams] = useState<Record<string, unknown>>(() => defaultParams(fields))
   const fileInputRef = useRef<HTMLInputElement>(null)
   const activeSlot = useRef<number>(0)
 
@@ -67,6 +82,106 @@ export default function CreateModal({ template, credits, onClose, onSubmit, noti
   const canSubmit = promptOnly
     ? enoughCredits && userPrompt.trim().length > 0
     : allLoaded && enoughCredits
+
+  /** Значение одного Input-поля модели */
+  function setParam(name: string, value: unknown) {
+    setParams((prev) => ({ ...prev, [name]: value }))
+  }
+
+  /** Отрисовка одного Input-поля модели (как форма на kie.ai) */
+  function renderField(f: ModelFieldDef) {
+    const value = params[f.name]
+    const isSegmented = f.type === 'select' && f.ui === 'segmented'
+    return (
+      <div key={f.name} className="space-y-1">
+        <span className="text-xs opacity-60">{f.label}</span>
+        {isSegmented ? (
+          <div className="flex flex-wrap gap-1.5">
+            {(f.options ?? []).map((opt) => (
+              <button
+                key={opt}
+                onClick={() => { haptic('light'); setParam(f.name, opt) }}
+                className={
+                  'rounded-lg px-3 py-1.5 text-sm transition ' +
+                  (value === opt
+                    ? 'bg-indigo-500 font-semibold'
+                    : 'bg-white/10 opacity-70')
+                }
+              >
+                {opt}
+              </button>
+            ))}
+          </div>
+        ) : f.type === 'select' ? (
+          <select
+            value={String(value ?? '')}
+            onChange={(e) => { haptic('light'); setParam(f.name, e.target.value) }}
+            className="w-full rounded-lg bg-white/10 px-3 py-2 text-sm outline-none"
+          >
+            {(f.options ?? []).map((opt) => (
+              <option key={opt} value={opt} className="bg-[#232e3c]">{opt}</option>
+            ))}
+          </select>
+        ) : f.type === 'boolean' ? (
+          <button
+            onClick={() => { haptic('light'); setParam(f.name, !value) }}
+            className={
+              'flex w-full items-center justify-between rounded-lg px-3 py-2 text-sm transition ' +
+              (value ? 'bg-indigo-500/40' : 'bg-white/10 opacity-70')
+            }
+          >
+            <span>{value ? 'Включено' : 'Выключено'}</span>
+            <span
+              className={
+                'relative h-5 w-9 rounded-full transition ' + (value ? 'bg-indigo-400' : 'bg-white/20')
+              }
+            >
+              <span
+                className={
+                  'absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ' +
+                  (value ? 'left-[18px]' : 'left-0.5')
+                }
+              />
+            </span>
+          </button>
+        ) : f.type === 'number' ? (
+          <input
+            type="number"
+            inputMode="numeric"
+            value={value === undefined || value === null ? '' : String(value)}
+            min={f.min}
+            max={f.max}
+            step={f.integer ? 1 : 'any'}
+            placeholder={f.placeholder}
+            onChange={(e) => {
+              const raw = e.target.value
+              if (raw === '') { setParam(f.name, undefined); return }
+              const num = f.integer ? parseInt(raw, 10) : parseFloat(raw)
+              setParam(f.name, Number.isNaN(num) ? undefined : num)
+            }}
+            className="w-full rounded-lg bg-white/10 px-3 py-2 text-sm outline-none placeholder:opacity-40"
+          />
+        ) : (
+          <div>
+            <input
+              type="text"
+              value={typeof value === 'string' ? value : ''}
+              maxLength={f.char_limit}
+              placeholder={f.placeholder}
+              onChange={(e) => setParam(f.name, e.target.value)}
+              className="w-full rounded-lg bg-white/10 px-3 py-2 text-sm outline-none placeholder:opacity-40"
+            />
+            {f.char_limit && (
+              <span className="mt-1 block text-right text-xs opacity-40">
+                {String(value ?? '').length}/{f.char_limit}
+              </span>
+            )}
+          </div>
+        )}
+        {f.hint && <span className="block text-xs leading-snug opacity-50">{f.hint}</span>}
+      </div>
+    )
+  }
 
   return (
     <div className="fixed inset-0 z-20 flex items-end sm:items-center justify-center bg-black/70 p-3">
@@ -155,6 +270,24 @@ export default function CreateModal({ template, credits, onClose, onSubmit, noti
         </>
         )}
 
+        {/* Input-поля модели ИИ (вкладка «ИИ») */}
+        {fields && fields.length > 0 && (
+          <div className="space-y-3 rounded-xl bg-white/5 p-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wide opacity-60">
+                Параметры модели
+              </span>
+              <button
+                onClick={() => { haptic('light'); setParams(defaultParams(fields)) }}
+                className="rounded-lg bg-white/10 px-2 py-1 text-xs opacity-70"
+              >
+                Сбросить
+              </button>
+            </div>
+            {fields.map(renderField)}
+          </div>
+        )}
+
         {credits < template.price_credits && (
           <p className="text-sm text-amber-400 text-center">
             Недостаточно генераций: нужно {template.price_credits}, у вас {credits}. Пополните баланс.
@@ -165,10 +298,13 @@ export default function CreateModal({ template, credits, onClose, onSubmit, noti
           disabled={!canSubmit}
           onClick={() => {
             haptic('medium')
+            const cleaned = Object.fromEntries(
+              Object.entries(params).filter(([, v]) => v !== undefined),
+            )
             if (promptOnly) {
-              onSubmit([], userPrompt.trim())
+              onSubmit([], userPrompt.trim(), cleaned)
             } else {
-              onSubmit(photos.filter((p): p is File => p !== null))
+              onSubmit(photos.filter((p): p is File => p !== null), undefined, cleaned)
             }
           }}
           className={
