@@ -232,7 +232,7 @@ export default function TemplatesTab() {
                 {keyModeBadge(t.api_key)!.label}
               </span>
             )}
-            · {t.required_photos === 0 ? 'без фото' : `${t.required_photos} фото`} · ✨{t.price_credits} · ${t.cost_usd} · 🎬 {t.total_generations}
+            · {t.required_photos === 0 ? 'без фото' : `${t.required_photos} фото`} · 🪙{t.price_credits} · ${t.cost_usd} · 🎬 {t.total_generations}
           </p>
 
           {/* Бейдж качества: зелёный/серый при нормальном рейтинге, красный при низком */}
@@ -463,7 +463,7 @@ export default function TemplatesTab() {
                 </label>
               )}
               <label className="block">
-                <span className="text-xs opacity-60">Цена ✨</span>
+                <span className="text-xs opacity-60">Цена 🪙 (1 коин = 1 кредит Kie)</span>
                 <input
                   type="number" min={1}
                   value={form.price_credits ?? 1}

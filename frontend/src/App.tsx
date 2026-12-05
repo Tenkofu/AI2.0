@@ -399,7 +399,7 @@ export default function App() {
                         }}
                         className="mt-1.5 w-full rounded-lg bg-indigo-500 py-1.5 text-xs font-bold active:scale-95 transition"
                       >
-                        Повторить тренд · ✨ {tpl.price_credits}
+                        Повторить тренд · 🪙 {tpl.price_credits}
                       </button>
                     </div>
                   </div>

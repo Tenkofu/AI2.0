@@ -6,7 +6,7 @@ main.py — точка входа: приложение FastAPI и все HTTP-�
   2. Фронтенд отправляет фото:       POST /api/generate
      -> сервер сразу отвечает {"status": "processing", "task_id": ...}
   3. Фоновая задача ждёт AI API (1-3 минуты), затем:
-       - списывает 1 генерацию с баланса,
+       - списывает цену генерации в коинах с баланса,
        - отправляет готовое видео пользователю в Telegram (sendVideo).
   4. Фронтенд опрашивает статус:     GET  /api/generations/{task_id}
 
@@ -303,6 +303,15 @@ async def list_ai_models(db: AsyncSession = Depends(get_db)):
             )
         ).scalars().all()
     }
+
+    def _default_params(info: dict[str, Any]) -> dict[str, Any]:
+        # Значения полей по умолчанию — по ним считается цена карточки в меню «ИИ»
+        return {
+            f["name"]: f["default"]
+            for f in info.get("fields", [])
+            if f.get("default") is not None
+        }
+
     return [
         AiModelResponse(
             model_id=model_id,
@@ -311,6 +320,11 @@ async def list_ai_models(db: AsyncSession = Depends(get_db)):
             kind=info["kind"],
             required_photos=info["required_photos"],
             price_credits=system_prices.get(model_id, info["price_credits"]),
+            default_price=compute_price(
+                model_id,
+                _default_params(info),
+                system_prices.get(model_id, info["price_credits"]),
+            ),
             fields=info.get("fields", []),
             provider=info.get("ai_provider", ""),
             price_rules=PRICE_RULES.get(model_id, {}),
@@ -488,7 +502,7 @@ async def generate(
     if user.credits < price:
         raise HTTPException(
             status_code=402,
-            detail=f"Недостаточно генераций: нужно {price}, на балансе {user.credits}.",
+            detail=f"Недостаточно коинов: нужно {price}, на балансе {user.credits}.",
         )
 
     # 7. Проверка СОДЕРЖИМОГО фото (магические байты) и размера (<= 10 МБ),
@@ -531,7 +545,7 @@ async def generate(
     if result.rowcount != 1:
         raise HTTPException(
             status_code=402,
-            detail=f"Недостаточно генераций: нужно {price}, на балансе {user.credits}.",
+            detail=f"Недостаточно коинов: нужно {price}, на балансе {user.credits}.",
         )
     # ВАЖНО: user.credits в сессии НЕ трогаем. synchronize_session=auto после
     # UPDATE сам синхронизирует ORM-объект; ручная правка делала его dirty,
@@ -682,7 +696,7 @@ async def process_generation(
                     .values(credits=User.credits + generation.price_paid)
                 )
                 logger.info(
-                    "Возврат %s генераций пользователю user_id=%s из-за ошибки ИИ",
+                    "Возврат %s коинов пользователю user_id=%s из-за ошибки ИИ",
                     generation.price_paid, generation.user_id,
                 )
 

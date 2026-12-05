@@ -224,7 +224,7 @@ export default function CreateModal({ template, credits, onClose, onSubmit, fiel
 
         {/* Цена: для моделей «ИИ» пересчитывается при смене параметров */}
         <p className="text-sm text-center">
-          Стоимость: <span className="font-semibold">✨ {price}</span>
+          Стоимость: <span className="font-semibold">🪙 {price}</span>
           {priceRules && Object.keys(priceRules).length > 0 && (
             <span className="block text-xs opacity-40">зависит от выбранных параметров</span>
           )}
@@ -310,7 +310,7 @@ export default function CreateModal({ template, credits, onClose, onSubmit, fiel
 
         {credits < price && (
           <p className="text-sm text-amber-400 text-center">
-            Недостаточно генераций: нужно {price}, у вас {credits}. Пополните баланс.
+            Недостаточно коинов: нужно {price}, у вас {credits}. Пополните баланс.
           </p>
         )}
 

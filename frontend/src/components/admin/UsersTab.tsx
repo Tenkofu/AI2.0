@@ -112,7 +112,7 @@ export default function UsersTab() {
               </p>
             </div>
             <div className="text-right text-xs">
-              <p>✨ <span className="font-bold text-sm">{u.credits}</span></p>
+              <p title="Коины: 1 коин = 1 кредит Kie.ai">🪙 <span className="font-bold text-sm">{u.credits}</span></p>
               <p className="opacity-50">{u.generations_count} генер.</p>
               <p className="opacity-50">👥 {u.referrals_count} друзья</p>
             </div>

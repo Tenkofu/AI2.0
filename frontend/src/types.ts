@@ -109,7 +109,8 @@ export interface AiModel {
   description: string
   kind: 'video' | 'image'     // тип результата генерации
   required_photos: number     // 0 — генерация только по промпту
-  price_credits: number
+  price_credits: number       // база цены в коинах (1 коин = 1 кредит Kie.ai)
+  default_price: number       // цена при параметрах по умолчанию (карточка меню «ИИ»)
   provider: string            // провайдер (напр. 'Kling', 'MiniMax')
   fields: ModelFieldDef[]     // Input-поля для формы генерации
   // Множители цены от параметров: поле -> {значение: множитель}

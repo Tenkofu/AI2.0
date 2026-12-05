@@ -75,7 +75,7 @@ export default function AIModelsTab({ onSelect }: Props) {
               }}
               className="mt-3 w-full rounded-lg bg-indigo-500 py-2 text-xs font-bold active:scale-95 transition"
             >
-              Использовать · ✨ {m.price_credits}
+              Использовать · 🪙 {m.default_price}
             </button>
           </div>
         ))}

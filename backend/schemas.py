@@ -152,7 +152,8 @@ class AiModelResponse(BaseModel):
     description: str
     kind: str                         # 'video' | 'image' — тип результата
     required_photos: int              # 0 — генерация только по промпту
-    price_credits: int                # цена генерации в кредитах
+    price_credits: int                # база цены в коинах (1 коин = 1 кредит Kie.ai)
+    default_price: int = 1            # цена при параметрах по умолчанию (для карточки меню «ИИ»)
     provider: str = ""                # провайдер (напр. 'Kling', 'MiniMax')
     fields: list[dict[str, Any]] = []  # Input-поля модели для формы клиента
     # Множители цены от параметров: поле -> {значение: множитель}.

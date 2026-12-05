@@ -12,6 +12,15 @@ const PACKAGES = [
   { credits: 50, price: '599 ★' },
 ]
 
+// Русские формы слова «коин»: 1 коин, 2 коина, 5 коинов
+function coinWord(n: number): string {
+  const mod10 = n % 10
+  const mod100 = n % 100
+  if (mod10 === 1 && mod100 !== 11) return 'коин'
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'коина'
+  return 'коинов'
+}
+
 export default function TopUpModal({ onClose }: Props) {
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/70 p-4">
@@ -28,7 +37,7 @@ export default function TopUpModal({ onClose }: Props) {
               disabled
               className="w-full flex justify-between rounded-xl bg-white/10 px-4 py-3 opacity-50 cursor-not-allowed"
             >
-              <span>✨ {p.credits} генераций</span>
+              <span>🪙 {p.credits} {coinWord(p.credits)}</span>
               <span>{p.price}</span>
             </button>
           ))}

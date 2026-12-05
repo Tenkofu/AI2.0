@@ -35,9 +35,12 @@ export default function Header({ credits, isAdmin, botUsername, telegramId, onTo
         <p className="text-xs opacity-60 truncate">@{user?.username ?? 'trend maker'}</p>
       </div>
 
-      {/* Баланс доступных генераций */}
-      <div className="flex items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-sm font-medium">
-        <span>✨</span>
+      {/* Баланс коинов (1 коин = 1 кредит Kie.ai) */}
+      <div
+        className="flex items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-sm font-medium"
+        title="Коины: 1 коин = 1 кредит Kie.ai"
+      >
+        <span>🪙</span>
         <span>{credits}</span>
       </div>
 
