@@ -10,6 +10,7 @@
  *   Вне Telegram (заглушка вместо приложения) запросы не отправляются.
  */
 import type {
+  AdminUserHistoryEntry,
   AiModel,
   ErrorEntry,
   FinanceResponse,
@@ -303,6 +304,18 @@ export async function setBan(targetTelegramId: number, banned: boolean): Promise
     body: JSON.stringify({ banned }),
   })
   if (!res.ok) return parseError(res)
+}
+
+/**
+ * GET /api/admin/users/{telegram_id}/history — история использования:
+ * последние генерации пользователя (что, когда, статус, цена, оценка).
+ */
+export async function fetchUserHistory(targetTelegramId: number, limit = 50): Promise<AdminUserHistoryEntry[]> {
+  const res = await fetch(`${API_URL}/api/admin/users/${targetTelegramId}/history?limit=${limit}`, {
+    headers: authHeaders(),
+  })
+  if (!res.ok) return parseError(res)
+  return res.json()
 }
 
 // --- Техработы и ошибки ---

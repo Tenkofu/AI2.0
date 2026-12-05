@@ -156,6 +156,19 @@ export interface UserAdmin {
   created_at: string
 }
 
+// GET /api/admin/users/{telegram_id}/history — генерация в истории пользователя
+export interface AdminUserHistoryEntry {
+  id: number
+  status: string                    // pending / processing / completed / failed
+  template_name: string | null      // null — шаблон удалён
+  media_type: string                // 'video' | 'image' | 'text'
+  price_paid: number                // сколько коинов списано
+  rating: number | null             // оценка 0..10
+  error_message: string | null
+  result_video_url: string | null
+  created_at: string
+}
+
 // GET /api/admin/errors
 export interface ErrorEntry {
   id: number

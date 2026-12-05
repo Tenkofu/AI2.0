@@ -143,6 +143,9 @@ class TemplateUpsert(BaseModel):
     price_credits: int | None = None
     cost_usd: float | None = None
     is_active: bool | None = None
+    # Только для системных шаблонов меню «ИИ» (вкл/выкл модели создаёт
+    # системный шаблон до первой генерации). У трендовых не выставляется.
+    is_system: bool | None = None
 
 
 class AiModelResponse(BaseModel):
@@ -208,6 +211,19 @@ class UserAdmin(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class AdminUserHistoryEntry(BaseModel):
+    """GET /api/admin/users/{telegram_id}/history — одна генерация пользователя."""
+    id: int
+    status: str                       # pending / processing / completed / failed
+    template_name: str | None = None  # название шаблона (None — шаблон удалён)
+    media_type: str = "video"         # 'video' | 'image' | 'text'
+    price_paid: int = 0               # сколько коинов списано
+    rating: int | None = None         # оценка пользователя 0..10
+    error_message: str | None = None
+    result_video_url: str | None = None
+    created_at: datetime
 
 
 class CreditsRequest(BaseModel):

@@ -292,18 +292,25 @@ async def list_ai_models(db: AsyncSession = Depends(get_db)):
     Модели, доступные для генерации БЕЗ трендового шаблона (вкладка «ИИ»).
     Цена берётся из системного шаблона модели, если он уже создан
     (админ мог поменять цену в админке), иначе — из DIRECT_AI_MODELS.
+    Модель, у которой все системные шаблоны выключены (is_active=False,
+    вкл/выкл в админке), из каталога скрывается.
     """
-    system_prices = {
-        t.fal_model_id: t.price_credits
-        for t in (
-            await db.execute(
-                select(Template).where(
-                    Template.is_system == True,  # noqa: E712
-                    Template.fal_model_id.in_(DIRECT_AI_MODELS.keys()),
-                )
+    system_rows = (
+        await db.execute(
+            select(Template).where(
+                Template.is_system == True,  # noqa: E712
+                Template.fal_model_id.in_(DIRECT_AI_MODELS.keys()),
             )
-        ).scalars().all()
-    }
+        )
+    ).scalars().all()
+
+    # Цена — от первого АКТИВНОГО системного шаблона модели.
+    system_prices = {}
+    for t in system_rows:
+        if t.is_active and t.fal_model_id not in system_prices:
+            system_prices[t.fal_model_id] = t.price_credits
+    # Модель скрыта, если ни один её системный шаблон не активен
+    disabled_models = {t.fal_model_id for t in system_rows} - set(system_prices)
 
     def _default_params(info: dict[str, Any]) -> dict[str, Any]:
         # Значения полей по умолчанию — по ним считается цена карточки в меню «ИИ»
@@ -331,6 +338,7 @@ async def list_ai_models(db: AsyncSession = Depends(get_db)):
             price_rules=PRICE_RULES.get(model_id, {}),
         )
         for model_id, info in DIRECT_AI_MODELS.items()
+        if model_id not in disabled_models
     ]
 
 
@@ -430,12 +438,24 @@ async def generate(
             )
             db.add(template)
             await db.flush()  # нужен template.id; commit — вместе с генерацией ниже
+        elif not template.is_active:
+            # Модель выключена в админке (вкл/выкл) — не генерируем
+            raise HTTPException(
+                status_code=400,
+                detail="Эта модель временно отключена администратором",
+            )
     else:
         template = (
             await db.execute(select(Template).where(Template.id == template_id))
         ).scalar_one_or_none()
         if template is None:
             raise HTTPException(status_code=404, detail="Шаблон не найден")
+        if not template.is_active:
+            # Трендовый шаблон выключен в админке — не генерируем
+            raise HTTPException(
+                status_code=400,
+                detail="Этот шаблон временно отключён администратором",
+            )
 
     # 3.5. Параметры модели (вкладка «ИИ»): JSON клиента -> валидация по схеме.
     #      Неизвестные/пустые поля отбрасываются, неверные типы/значения — 400.

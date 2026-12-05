@@ -19,6 +19,7 @@ from database import get_db
 import ai_service
 from models import AiLedger, Generation, ReferenceFile, ReferenceFileChunk, SystemSettings, Template, User
 from schemas import (
+    AdminUserHistoryEntry,
     BanRequest,
     CreditsRequest,
     DepositRequest,
@@ -551,6 +552,51 @@ async def admin_ban_user(
     await db.commit()
     await db.refresh(user)
     return _user_admin(user, await _count_generations(db, user.id))
+
+
+@router.get("/users/{telegram_id}/history", response_model=list[AdminUserHistoryEntry])
+async def admin_user_history(
+    telegram_id: int,
+    limit: int = Query(50, ge=1, le=200, description="Сколько последних генераций вернуть"),
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(get_current_admin),
+):
+    """История использования: последние генерации пользователя (новые сверху).
+
+    Открывается в админке по клику на карточку пользователя: что запускал,
+    когда, статус, сколько коинов списано, оценка и ошибка (если была).
+    """
+    user = (
+        await db.execute(select(User).where(User.telegram_id == telegram_id))
+    ).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
+
+    # Имя шаблона подтягиваем join'ом (outerjoin: шаблон могли удалить)
+    rows = (
+        await db.execute(
+            select(Generation, Template.name)
+            .outerjoin(Template, Generation.template_id == Template.id)
+            .where(Generation.user_id == user.id)
+            .order_by(Generation.created_at.desc())
+            .limit(limit)
+        )
+    ).all()
+
+    return [
+        AdminUserHistoryEntry(
+            id=g.id,
+            status=g.status,
+            template_name=name,
+            media_type=g.media_type,
+            price_paid=g.price_paid,
+            rating=g.rating,
+            error_message=g.error_message,
+            result_video_url=g.result_video_url or g.video_url,
+            created_at=g.created_at,
+        )
+        for g, name in rows
+    ]
 
 
 # ---------------------------------------------------------------------------
