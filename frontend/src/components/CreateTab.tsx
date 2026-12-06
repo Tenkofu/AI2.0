@@ -247,11 +247,11 @@ export default function CreateTab({ credits, history, onSubmitted, notify }: Pro
         {categoryModels.map((m, i) => {
           const selected = m.model_id === modelId
           return (
-            <BlurFade key={m.model_id} delay={Math.min(i * 0.04, 0.3)}>
+            <BlurFade key={m.model_id} delay={Math.min(i * 0.04, 0.3)} className="h-full">
             <button
               onClick={() => selectModel(m)}
               className={
-                'w-full rounded-xl p-3 text-left transition active:scale-[0.98] ' +
+                'flex h-full w-full flex-col rounded-xl p-3 text-left transition active:scale-[0.98] ' +
                 (selected
                   ? 'bg-indigo-500/30 ring-1 ring-indigo-400'
                   : 'bg-white/5')
@@ -266,7 +266,7 @@ export default function CreateTab({ credits, history, onSubmitted, notify }: Pro
                   </p>
                 </div>
               </div>
-              <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-amber-400/10 px-2 py-0.5 text-[11px] text-amber-200/80">
+              <span className="mt-auto pt-2 inline-flex items-center gap-1 self-start rounded-full bg-amber-400/10 px-2 py-0.5 text-[11px] text-amber-200/80">
                 🪙 <span className="font-semibold text-amber-200">{m.default_price}</span>
               </span>
             </button>
