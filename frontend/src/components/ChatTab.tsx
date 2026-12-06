@@ -27,6 +27,8 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
   const [costs, setCosts] = useState<Record<number, number>>({}) // индекс ответа -> коины
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
+  /** Режим: 'default' — обычный ассистент, 'psychologist' — «Собеседник/Психолог» */
+  const [mode, setMode] = useState<'default' | 'psychologist'>('default')
   const bottomRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -43,6 +45,15 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
   const canSend =
     !!model && !sending && input.trim().length > 0 && credits >= 1
 
+  /** Смена режима: диалог сбрасывается — системный промпт действует с чистого листа */
+  function switchMode(next: 'default' | 'psychologist') {
+    if (mode === next) return
+    haptic('light')
+    setMode(next)
+    setTurns([])
+    setCosts({})
+  }
+
   async function submit() {
     if (!model || !canSend) return
     const text = input.trim()
@@ -51,7 +62,7 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
     setInput('')
     setSending(true)
     try {
-      const res = await sendChat(model.model_id, history)
+      const res = await sendChat(model.model_id, history, mode)
       haptic('success')
       setTurns([...history, { role: 'assistant', text: res.text }])
       setCosts((prev) => ({ ...prev, [history.length]: res.credits_used }))
@@ -90,6 +101,39 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
           Одно сообщение — примерно 1–2 коина. Точная стоимость видна под каждым ответом.
         </p>
       </div>
+
+      {/* Режим диалога: обычный чат или «Собеседник/Психолог» */}
+      <div className="flex rounded-xl bg-white/5 p-1">
+        {([
+          ['default', 'Собеседник'],
+          ['psychologist', 'Психолог'],
+        ] as const).map(([key, label]) => (
+          <button
+            key={key}
+            onClick={() => switchMode(key)}
+            className={
+              'flex-1 rounded-lg py-2 text-sm font-semibold transition ' +
+              (mode === key ? 'bg-indigo-500' : 'opacity-60')
+            }
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* Дисклеймер режима «Психолог»: показываем, пока диалог не начат */}
+      {mode === 'psychologist' && (
+        <div className="rounded-xl bg-amber-400/10 p-3 text-[11px] leading-snug text-amber-200/90">
+          <p className="font-semibold">Режим «Собеседник / Психолог»</p>
+          <p className="mt-1">
+            Этот режим настроен для бережного диалога и помощи в разборе ваших мыслей и эмоций.
+            Пожалуйста, помните: отвечает нейросеть, а не живой специалист. Ответы ИИ носят
+            информационный характер и не являются медицинской или психологической помощью.
+            При тяжёлых состояниях обратитесь к квалифицированному врачу или на горячую линию
+            психологической помощи (в РФ — единый номер 112).
+          </p>
+        </div>
+      )}
 
       {/* Лента сообщений */}
       {turns.length > 0 && (

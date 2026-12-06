@@ -348,14 +348,19 @@ export async function fetchChatModels(): Promise<ChatModel[]> {
 
 /**
  * POST /api/chat — реплика в текстовую модель (синхронно).
- * turns — вся история диалога (user/assistant); стоимость списывается
+ * turns — вся история диалога (user/assistant); mode — 'default' или
+ * 'psychologist' («Собеседник/Психолог»); стоимость списывается
  * по фактическому credits_consumed Kie.ai, ответ содержит новый баланс.
  */
-export async function sendChat(modelId: string, turns: ChatTurn[]): Promise<ChatResponse> {
+export async function sendChat(
+  modelId: string,
+  turns: ChatTurn[],
+  mode: 'default' | 'psychologist' = 'default',
+): Promise<ChatResponse> {
   const res = await fetch(`${API_URL}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
-    body: JSON.stringify({ model_id: modelId, turns }),
+    body: JSON.stringify({ model_id: modelId, turns, mode }),
   })
   if (!res.ok) return parseError(res)
   return res.json()

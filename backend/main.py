@@ -408,6 +408,11 @@ async def chat(
         text, consumed = await ai_service.chat_completion(
             req.model_id,
             [{"role": t.role, "text": t.text} for t in turns],
+            system=(
+                ai_service.PSYCHOLOGIST_SYSTEM_PROMPT
+                if req.mode == "psychologist"
+                else None
+            ),
         )
     except ai_service.AIServiceError as e:
         raise HTTPException(status_code=502, detail=str(e))

@@ -283,6 +283,8 @@ class ChatRequest(BaseModel):
     """POST /api/chat — запрос к текстовой модели."""
     model_id: str
     turns: list[ChatTurn]  # вся история + последняя реплика пользователя
+    # Режим: 'default' — обычный ассистент, 'psychologist' — «Собеседник/Психолог»
+    mode: str = "default"
 
 
 class ChatModelResponse(BaseModel):
