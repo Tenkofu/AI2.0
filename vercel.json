@@ -1,11 +1,13 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "backend/main.py": { "maxDuration": 60 }
+  },
   "services": {
     "backend": {
       "root": "backend",
       "framework": "fastapi",
-      "entrypoint": "main.py",
-      "maxDuration": 300
+      "entrypoint": "main.py"
     },
     "frontend": {
       "root": "frontend",
