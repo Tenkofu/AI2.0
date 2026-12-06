@@ -82,6 +82,7 @@ NEW_COLUMNS: dict[str, dict[str, str]] = {
         "rating": "INTEGER",
         "result_video_url": "VARCHAR(1024)",
         "media_type": "VARCHAR(8) DEFAULT 'video'",
+        "kie_credits": "FLOAT",
     },
 }
 

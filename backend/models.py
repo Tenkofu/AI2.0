@@ -124,6 +124,10 @@ class Generation(Base):
     # Сколько кредитов было списано за эту генерацию (нужно для возврата при ошибке)
     price_paid: Mapped[int] = mapped_column(Integer, default=0)
 
+    # Фактический расход кредитов Kie.ai на задачу (None — провайдер не отдал цифру).
+    # Для сверки в админке: списание с пользователя vs реальный расход на аккаунте Kie.
+    kie_credits: Mapped[float | None] = mapped_column(Float, nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     user: Mapped["User"] = relationship(back_populates="generations")

@@ -858,6 +858,8 @@ async def process_generation(
             # чтобы фронтенд показал <img>, а бот sendPhoto
             media_type = _detect_media_type(video_url)
             generation.media_type = media_type
+            # Фактический расход Kie.ai — для сверки списаний в админке
+            generation.kie_credits = credits_consumed
 
             # Атомарный инкремент: параллельные операции не затрут друг друга
             await db.execute(

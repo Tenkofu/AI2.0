@@ -17,6 +17,7 @@ import type {
   ChatResponse,
   ChatTurn,
   ErrorEntry,
+  PriceCheckEntry,
   FinanceResponse,
   GenerateResponse,
   GenerationHistory,
@@ -334,6 +335,19 @@ export async function setMaintenance(enabled: boolean): Promise<void> {
 
 export async function fetchErrors(): Promise<ErrorEntry[]> {
   const res = await fetch(`${API_URL}/api/admin/errors`, {
+    headers: authHeaders(),
+  })
+  if (!res.ok) return parseError(res)
+  return res.json()
+}
+
+/**
+ * GET /api/admin/price-check — сверка списаний: сколько коинов сняли
+ * с пользователя и сколько кредитов реально ушло с аккаунта Kie.ai.
+ * Недоплата (kie_credits > price_paid) — цена шаблона ниже себестоимости.
+ */
+export async function fetchPriceCheck(): Promise<PriceCheckEntry[]> {
+  const res = await fetch(`${API_URL}/api/admin/price-check`, {
     headers: authHeaders(),
   })
   if (!res.ok) return parseError(res)

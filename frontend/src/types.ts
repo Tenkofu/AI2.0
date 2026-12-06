@@ -179,6 +179,16 @@ export interface ErrorEntry {
   created_at: string
 }
 
+// GET /api/admin/price-check — сверка списания с пользователем vs расход Kie.ai
+export interface PriceCheckEntry {
+  id: number
+  telegram_id: number
+  template_name: string | null
+  price_paid: number
+  kie_credits: number
+  created_at: string
+}
+
 // GET /api/chat-models — текстовая модель для вкладки «Чат»
 export interface ChatModel {
   model_id: string

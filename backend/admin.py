@@ -30,6 +30,7 @@ from schemas import (
     FinanceSummary,
     LedgerEntry,
     MaintenanceRequest,
+    PriceCheckEntry,
     ReferenceInitRequest,
     TemplateAdmin,
     TemplateUpsert,
@@ -648,3 +649,35 @@ async def admin_errors(
         .limit(20)
     )
     return result.scalars().all()
+
+
+@router.get("/price-check", response_model=list[PriceCheckEntry])
+async def admin_price_check(
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(get_current_admin),
+):
+    """
+    Сверка списаний: последние 50 успешных генераций с известным расходом
+    Kie.ai. Сопоставляем, сколько коинов списано с пользователя (price_paid)
+    и сколько кредитов реально ушло с аккаунта Kie.ai (kie_credits):
+    недоплата означает, что цена шаблона ниже себестоимости модели.
+    """
+    result = await db.execute(
+        select(Generation, User.telegram_id, Template.name)
+        .join(User, Generation.user_id == User.id)
+        .join(Template, Generation.template_id == Template.id, isouter=True)
+        .where(Generation.kie_credits.isnot(None))
+        .order_by(Generation.created_at.desc(), Generation.id.desc())
+        .limit(50)
+    )
+    return [
+        PriceCheckEntry(
+            id=g.id,
+            telegram_id=tid,
+            template_name=name,
+            price_paid=g.price_paid,
+            kie_credits=g.kie_credits,
+            created_at=g.created_at,
+        )
+        for g, tid, name in result.all()
+    ]

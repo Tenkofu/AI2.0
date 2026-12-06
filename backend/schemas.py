@@ -270,6 +270,18 @@ class ErrorEntry(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class PriceCheckEntry(BaseModel):
+    """GET /api/admin/price-check — сверка списания с пользователя vs расход Kie.ai."""
+    id: int
+    telegram_id: int
+    template_name: str | None
+    price_paid: int                    # коины, списанные с пользователя
+    kie_credits: float                 # фактический расход кредитов Kie.ai
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 # ==========================================================================
 # Чат (текстовые модели, вкладка «Чат»)
 # ==========================================================================
