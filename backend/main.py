@@ -30,6 +30,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import admin as admin_router_module
 import ai_service
+import content_filter
+from content_filter import find_banned
 from admin import get_maintenance_mode
 from auth import get_current_user, get_current_user_or_bot
 from config import settings
@@ -503,6 +505,18 @@ async def generate(
             status_code=400,
             detail="Опишите, что нужно сгенерировать, в поле промпта",
         )
+
+    # 4a. Фильтр 18+: промпт и текстовые параметры (напр. negative_prompt)
+    #     проверяются по стоп-словам (см. content_filter.py)
+    for text_to_check in [prompt, *(
+        v for v in (model_params or {}).values() if isinstance(v, str)
+    )]:
+        if find_banned(text_to_check):
+            raise HTTPException(
+                status_code=400,
+                detail="Промпт нарушает правила: откровенный контент 18+ запрещён. "
+                       "Переформулируйте запрос без подобных описаний",
+            )
 
     # 5. Количество фото должно совпадать с template.required_photos
     #    (0 — шаблон без фото, генерирует из текста)

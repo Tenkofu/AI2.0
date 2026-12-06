@@ -308,6 +308,11 @@ def _build_kie_input_base(
         inp["image_url"] = image_urls[0]
         return inp
 
+    # Google Gemini Image (nano-banana-2): фото уходят массивом image_input
+    if model_id.startswith("nano-banana") and image_urls:
+        inp["image_input"] = image_urls
+        return inp
+
     if image_urls:
         inp["image_urls"] = image_urls
     if model_id.startswith("kling"):
@@ -322,9 +327,17 @@ def _build_kie_input_base(
 # Поля, которые клиент НЕ может переопределить через extra_params:
 # prompt и все фото/видео-слоты формирует только _build_kie_input_base.
 _PROTECTED_INPUT_KEYS = frozenset({
-    "prompt", "image_urls", "image_url", "input_urls", "video_urls",
+    "prompt", "image_urls", "image_url", "image_input", "input_urls", "video_urls",
     "kling_elements", "reference_image_urls", "reference_video_urls",
 })
+
+# Параметры, принудительно задаваемые сервером: клиент не может их ни
+# задать из формы, ни переопределить в extra_params. nsfw_checker=true
+# — обязательная NSFW-проверка результата на стороне Kie.ai (18+ запрещён).
+FORCED_PARAMS: dict[str, dict[str, Any]] = {
+    "seedream/4.5-text-to-image": {"nsfw_checker": True},
+    "seedream/4.5-edit": {"nsfw_checker": True},
+}
 
 
 def _build_kie_input(
@@ -344,6 +357,8 @@ def _build_kie_input(
         inp.update({
             k: v for k, v in extra_params.items() if k not in _PROTECTED_INPUT_KEYS
         })
+    # Серверные обязательные параметры — последними, перезаписывают клиентские
+    inp.update(FORCED_PARAMS.get(model_id, {}))
     return inp
 
 

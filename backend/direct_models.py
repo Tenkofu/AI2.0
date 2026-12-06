@@ -65,7 +65,6 @@ H_DURATION = "Длительность ролика в секундах"
 H_AR_VIDEO = "Соотношение сторон кадра"
 H_SOUND = "Сгенерировать звук к ролику (у Kie.ai удваивает цену генерации)"
 H_RESOLUTION = "Разрешение результата"
-H_SEED = "Seed для повторяемого результата; -1 или пусто — случайный"
 
 ASPECT_KLING = ["1:1", "16:9", "9:16"]
 ASPECT_WIDE = ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
@@ -87,14 +86,68 @@ DIRECT_AI_MODELS: dict[str, dict[str, Any]] = {
                     "auto", "auto — модель сама подберёт формат под промпт"),
             _select("resolution", "Разрешение", ["1K", "2K", "4K"], "2K",
                     "1K ~ 1 Мп, 2K ~ 4 Мп, 4K ~ 16 Мп", ui="segmented"),
-            _num("width", "Ширина (px)", minimum=1, maximum=8192, integer=True,
-                 placeholder="напр. 1920", hint="Задаётся ВМЕСТЕ с высотой; заменяет формат и разрешение"),
-            _num("height", "Высота (px)", minimum=1, maximum=8192, integer=True,
-                 placeholder="напр. 1080", hint="Задаётся ВМЕСТЕ с шириной"),
             _bool("expand_prompt", "Расширять промпт", True,
                   "Модель перепишет промпт в детальное описание — обычно улучшает результат"),
             _select("output_format", "Формат файла", ["png", "jpeg"], "png", ui="segmented"),
-            _num("seed", "Seed", minimum=0, maximum=2147483647, integer=True, hint=H_SEED),
+        ],
+    },
+    # ------------------------------------------------- seedream (ByteDance)
+    # Поля сверены с docs.kie.ai/market/seedream/4-5-text-to-image и 4-5-edit:
+    # prompt <= 3000, обязательные aspect_ratio и quality (basic = 2K, high = 4K).
+    "seedream/4.5-text-to-image": {
+        "name": "Seedream 4.5 — текст → картинка",
+        "description": "Генерация изображения из описания: дизайн-уровень композиция и читаемый мелкий текст",
+        "kind": "image",
+        "required_photos": 0,
+        "price_credits": 2,
+        "cost_usd": 0.033,
+        "ai_provider": "ByteDance Seedream",
+        "prompt_limit": 3000,
+        "fields": [
+            _select("aspect_ratio", "Соотношение сторон",
+                    ["1:1", "4:3", "3:4", "16:9", "9:16", "2:3", "3:2", "21:9"],
+                    "1:1", "Обязательное поле Kie.ai"),
+            _select("quality", "Качество", ["basic", "high"], "basic",
+                    "basic — 2K, high — 4K (дороже вдвое)", ui="segmented"),
+        ],
+    },
+    "seedream/4.5-edit": {
+        "name": "Seedream 4.5 — редактирование фото",
+        "description": "Загрузите фото и опишите изменение: стиль, материал, свет, объекты — модель перерисует",
+        "kind": "image",
+        "required_photos": 1,
+        "price_credits": 2,
+        "cost_usd": 0.033,
+        "ai_provider": "ByteDance Seedream",
+        "prompt_limit": 3000,
+        "fields": [
+            _select("aspect_ratio", "Соотношение сторон",
+                    ["1:1", "4:3", "3:4", "16:9", "9:16", "2:3", "3:2", "21:9"],
+                    "1:1", "Обязательное поле Kie.ai"),
+            _select("quality", "Качество", ["basic", "high"], "basic",
+                    "basic — 2K, high — 4K (дороже вдвое)", ui="segmented"),
+        ],
+    },
+    # ---------------------------------------------------- nano-banana-2 (Google)
+    # docs.kie.ai/market/google/nanobanana2: prompt <= 20000, фото —
+    # массив image_input (до 10), опциональные aspect_ratio/resolution/format.
+    "nano-banana-2": {
+        "name": "Nano Banana 2",
+        "description": "Генерация из текста, по фото или их комбинации — модель Google Gemini Image",
+        "kind": "image",
+        "required_photos": 0,
+        "price_credits": 4,
+        "cost_usd": 0.02,
+        "ai_provider": "Google Gemini Image",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("aspect_ratio", "Соотношение сторон",
+                    ["auto", "1:1", "2:3", "3:2", "1:4", "4:1", "4:3", "3:4",
+                     "4:5", "5:4", "1:8", "8:1", "9:16", "16:9", "21:9"],
+                    "auto", "auto — модель подберёт формат под промпт"),
+            _select("resolution", "Разрешение", ["1K", "2K", "4K"], "1K",
+                    "", ui="segmented"),
+            _select("output_format", "Формат файла", ["jpg", "png"], "jpg", ui="segmented"),
         ],
     },
     # ------------------------------------------------------------------ kling
@@ -250,7 +303,6 @@ DIRECT_AI_MODELS: dict[str, dict[str, Any]] = {
             _select("duration", "Длительность", ["5", "10"], "5", H_DURATION, ui="segmented"),
             _bool("camera_fixed", "Зафиксировать камеру", False,
                   "Камера стоит на месте — движение только в кадре"),
-            _num("seed", "Seed", minimum=-1, maximum=2147483647, integer=True, hint=H_SEED),
         ],
     },
     "bytedance/v1-pro-text-to-video": {
@@ -268,7 +320,6 @@ DIRECT_AI_MODELS: dict[str, dict[str, Any]] = {
             _select("duration", "Длительность", ["5", "10"], "5", H_DURATION, ui="segmented"),
             _bool("camera_fixed", "Зафиксировать камеру", False,
                   "Камера стоит на месте — движение только в кадре"),
-            _num("seed", "Seed", minimum=-1, maximum=2147483647, integer=True, hint=H_SEED),
         ],
     },
     # ----------------------------------------------------------------- google
@@ -326,7 +377,6 @@ DIRECT_AI_MODELS: dict[str, dict[str, Any]] = {
         "fields": [
             _select("duration", "Длительность", ["5", "10"], "5", H_DURATION, ui="segmented"),
             _select("resolution", "Разрешение", ["720p", "1080p"], "720p", H_RESOLUTION, ui="segmented"),
-            _num("seed", "Seed", minimum=-1, maximum=2147483647, integer=True, hint=H_SEED),
         ],
     },
     # ----------------------------------------------------------------- hailuo
@@ -406,7 +456,6 @@ DIRECT_AI_MODELS: dict[str, dict[str, Any]] = {
                  hint="PixVerse V6 Max поддерживает 1–15 секунд"),
             _bool("generate_audio_switch", "Сгенерировать звук", False,
                   "Нативный звук, синхронизированный с видео"),
-            _num("seed", "Seed", minimum=0, maximum=2147483647, integer=True, hint=H_SEED),
         ],
     },
     "pixverse-v6-max/image-to-video": {
@@ -424,7 +473,6 @@ DIRECT_AI_MODELS: dict[str, dict[str, Any]] = {
                  hint="PixVerse V6 Max поддерживает 1–15 секунд"),
             _bool("generate_audio_switch", "Сгенерировать звук", False,
                   "Нативный звук, синхронизированный с видео"),
-            _num("seed", "Seed", minimum=0, maximum=2147483647, integer=True, hint=H_SEED),
         ],
     },
 }
@@ -474,6 +522,15 @@ DIRECT_AI_MODELS: dict[str, dict[str, Any]] = {
 PRICE_RULES: dict[str, dict[str, dict[str, float]]] = {
     "minimax-h3/text-to-image": {
         "resolution": {"1K": 1.0, "2K": 2.0, "4K": 4.0},
+    },
+    "seedream/4.5-text-to-image": {
+        "quality": {"high": 2.0},   # high = 4K против basic 2K
+    },
+    "seedream/4.5-edit": {
+        "quality": {"high": 2.0},
+    },
+    "nano-banana-2": {
+        "resolution": {"2K": 2.0, "4K": 4.0},
     },
     "kling-2.6/text-to-video": {
         "duration": {"5": 1.0, "10": 2.0},
@@ -639,13 +696,5 @@ def validate_model_params(model_id: str, raw: Any) -> dict[str, Any]:
                     f"Поле «{field.get('label', key)}»: максимум {limit} символов"
                 )
             out[key] = sval
-
-    # Ширина/высота MiniMax H3: задаются только парой и заменяют собой
-    # aspect_ratio/resolution (так же ведёт себя форма kie.ai)
-    if "width" in out or "height" in out:
-        if not ("width" in out and "height" in out):
-            raise ValueError("Ширина и высота задаются вместе (или оставьте оба поля пустыми)")
-        out.pop("aspect_ratio", None)
-        out.pop("resolution", None)
 
     return out

@@ -30,9 +30,12 @@ export default function Header({ credits, isAdmin, botUsername, telegramId, onTo
         </div>
       )}
 
+      {/* Имя и @username: на телефоне между аватаром и кнопками места нет,
+          текст сжимался до одного символа — прячем его на узких экранах.
+          Пустой flex-1 остаётся распоркой и прижимает кнопки вправо. */}
       <div className="flex-1 min-w-0">
-        <p className="font-semibold truncate">{name}</p>
-        <p className="text-xs opacity-60 truncate">@{user?.username ?? 'trend maker'}</p>
+        <p className="hidden font-semibold truncate sm:block">{name}</p>
+        <p className="hidden text-xs opacity-60 truncate sm:block">@{user?.username ?? 'trend maker'}</p>
       </div>
 
       {/* Баланс коинов (1 коин = 1 кредит Kie.ai) */}

@@ -38,3 +38,50 @@ select option {
 .fade-up {
   animation: fade-up 0.25s ease-out;
 }
+
+/* --- Magic UI ----------------------------------------------------------- */
+
+/* AnimatedGradientText: бегущий градиент по тексту */
+.animated-gradient-text {
+  background-image: linear-gradient(90deg, #a5b4fc, #67e8f9, #c4b5fd, #a5b4fc);
+  background-size: 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: gradient-x 6s linear infinite;
+}
+@keyframes gradient-x {
+  to { background-position: 300% 0; }
+}
+
+/* ShimmerButton: вращающийся блик поверх кнопки */
+.shimmer-button {
+  background-color: #4f46e5;
+}
+.shimmer-button-beam {
+  position: absolute;
+  inset: -150%;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 300deg,
+    rgba(255, 255, 255, 0.45) 330deg,
+    transparent 360deg
+  );
+  animation: shimmer-spin 3.2s linear infinite;
+}
+@keyframes shimmer-spin {
+  to { transform: rotate(360deg); }
+}
+/* У выключенной кнопки блик приглушаем */
+.shimmer-button:disabled .shimmer-button-beam {
+  animation-play-state: paused;
+  opacity: 0.2;
+}
+
+/* Уважаем настройку «меньше анимаций» */
+@media (prefers-reduced-motion: reduce) {
+  .animated-gradient-text,
+  .shimmer-button-beam {
+    animation: none;
+  }
+}

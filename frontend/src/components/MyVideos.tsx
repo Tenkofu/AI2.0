@@ -124,7 +124,7 @@ export default function MyVideos({ telegramId, botUsername = '', refreshKey = 0 
   }
 
   return (
-    <div className="space-y-3 px-4 pb-24">
+    <div className="space-y-3 pb-24">
       {error && <p className="rounded-lg bg-red-500/80 px-3 py-2 text-sm">{error}</p>}
 
       {items.map((gen) => {
