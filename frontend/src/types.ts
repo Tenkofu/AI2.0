@@ -198,3 +198,16 @@ export interface ChatResponse {
   credits_used: number        // фактически списанные коины (по credits_consumed Kie.ai)
   balance: number             // баланс после списания
 }
+
+// GET /api/chat-history — диалоги, хранящиеся на сервере (автоудаление через 14 дней)
+export interface ChatHistoryMessage {
+  role: 'user' | 'assistant'
+  text: string
+  credits_used: number
+  created_at: string
+}
+
+export interface ChatHistoryResponse {
+  default: ChatHistoryMessage[]
+  psychologist: ChatHistoryMessage[]
+}

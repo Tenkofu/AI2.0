@@ -13,6 +13,7 @@ import type {
   AdminUserHistoryEntry,
   AiModel,
   ChatModel,
+  ChatHistoryResponse,
   ChatResponse,
   ChatTurn,
   ErrorEntry,
@@ -342,6 +343,27 @@ export async function fetchErrors(): Promise<ErrorEntry[]> {
 /** GET /api/chat-models — каталог текстовых моделей для вкладки «Чат» */
 export async function fetchChatModels(): Promise<ChatModel[]> {
   const res = await fetch(`${API_URL}/api/chat-models`)
+  if (!res.ok) return parseError(res)
+  return res.json()
+}
+
+/** POST /api/chat-clear — удалить сохранённый диалог одного режима на сервере */
+export async function clearChatHistory(mode: 'default' | 'psychologist'): Promise<void> {
+  const res = await fetch(`${API_URL}/api/chat-clear?mode=${mode}`, {
+    method: 'POST',
+    headers: authHeaders(),
+  })
+  if (!res.ok) return parseError(res)
+}
+
+/**
+ * GET /api/chat-history — диалоги вкладки «Чат», сохранённые на сервере.
+ * Сервер хранит их 14 дней, затем удаляет автоматически.
+ */
+export async function fetchChatHistory(): Promise<ChatHistoryResponse> {
+  const res = await fetch(`${API_URL}/api/chat-history`, {
+    headers: authHeaders(),
+  })
   if (!res.ok) return parseError(res)
   return res.json()
 }

@@ -151,6 +151,25 @@ class SystemSettings(Base):
     value: Mapped[str] = mapped_column(String(256), default="")
 
 
+class ChatMessage(Base):
+    """
+    Реплика вкладки «Чат» (режимы default / psychologist).
+
+    Хранится 14 дней: cleanup_old_chat_messages() в main.py удаляет записи
+    старше CHAT_RETENTION_DAYS при каждом обращении к чат-эндпоинтам.
+    """
+    __tablename__ = "chat_messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    mode: Mapped[str] = mapped_column(String(16), default="default")  # 'default' | 'psychologist'
+    role: Mapped[str] = mapped_column(String(16))                     # 'user' | 'assistant'
+    text: Mapped[str] = mapped_column(Text)
+    credits_used: Mapped[float] = mapped_column(Float, default=0.0)   # только для assistant
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
 class ReferenceFile(Base):
     """
     Референс-видео, загруженное админом через чанковую загрузку.

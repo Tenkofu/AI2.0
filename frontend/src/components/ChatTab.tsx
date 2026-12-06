@@ -4,15 +4,16 @@
  *     «Собеседник» / «Психолог» (у каждого своя история диалога);
  *   - лента сообщений: реплики пользователя справа, ответы модели слева,
  *     под каждым ответом — сколько коинов списано за него;
- *   - диалоги хранятся в localStorage и переживают перезапуск Mini App;
+ *   - диалоги хранятся на сервере 14 дней (затем автоудаление) и переживают
+ *     перезапуск Mini App; localStorage — мгновенный кэш до ответа сервера;
  *   - поле ввода + кнопка отправки; ответ приходит синхронно (POST /api/chat);
  *   - стоимость по токенам: бэкенд списывает фактический credits_consumed
  *     Kie.ai (округление вверх, минимум 1 коин) и возвращает новый баланс.
  */
 import { useEffect, useRef, useState } from 'react'
-import { fetchChatModels, sendChat } from '../api'
+import { clearChatHistory, fetchChatHistory, fetchChatModels, sendChat } from '../api'
 import { haptic } from '../telegram'
-import type { ChatModel, ChatTurn } from '../types'
+import type { ChatHistoryMessage, ChatModel, ChatTurn } from '../types'
 
 interface Props {
   credits: number
@@ -32,9 +33,21 @@ interface DialogState {
 
 const EMPTY_DIALOG: DialogState = { turns: [], costs: {} }
 
-/** Диалоги сохраняются в localStorage — переживают перезапуск Mini App */
+/** Диалоги сохраняются в localStorage — мгновенный кэш, сервер хранит 14 дней */
 const STORAGE_KEY = 'chat-history-v1'
 const MAX_HEIGHT_PX = 120
+
+/** Реплики сервера -> состояние диалога (стоимость — у ответов модели) */
+function dialogFromServer(messages: ChatHistoryMessage[]): DialogState {
+  const turns: ChatTurn[] = []
+  const costs: Record<number, number> = {}
+  for (const m of messages) {
+    const i = turns.length
+    turns.push({ role: m.role, text: m.text })
+    if (m.role === 'assistant' && m.credits_used > 0) costs[i] = m.credits_used
+  }
+  return { turns, costs }
+}
 
 function loadState(): { mode: ChatMode; dialogs: Record<ChatMode, DialogState> } {
   try {
@@ -73,11 +86,30 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
   const [sending, setSending] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  /** Пользователь уже действовал в этой сессии — серверную историю не подмешиваем */
+  const activityRef = useRef(false)
 
   useEffect(() => {
     fetchChatModels()
       .then((list) => setModel(list[0] ?? null))
       .catch((e) => setLoadError(e instanceof Error ? e.message : 'Ошибка загрузки'))
+    // Подтягиваем историю с сервера (хранилище на 14 дней). Если пользователь
+    // уже отправил сообщение или очистил диалог — не перезаписываем его действия.
+    fetchChatHistory()
+      .then((history) => {
+        if (activityRef.current) return
+        setDialogs((prev) => ({
+          default:
+            history.default.length > 0 ? dialogFromServer(history.default) : prev.default,
+          psychologist:
+            history.psychologist.length > 0
+              ? dialogFromServer(history.psychologist)
+              : prev.psychologist,
+        }))
+      })
+      .catch(() => {
+        // Сервер недоступен — остаёмся на localStorage-кэше
+      })
   }, [])
 
   // Сохраняем диалоги при каждом изменении
@@ -104,10 +136,14 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
     setMode(next)
   }
 
-  /** Очистить диалог текущего режима */
+  /** Очистить диалог текущего режима: на сервере и локально */
   function clearDialog() {
     haptic('light')
+    activityRef.current = true
     setDialogs((prev) => ({ ...prev, [mode]: EMPTY_DIALOG }))
+    clearChatHistory(mode).catch(() => {
+      // Не блокируем UI: локально диалог уже очищен, сервер почистим позже
+    })
   }
 
   /** Авторазмер textarea: растёт по содержимому до ~5 строк */
@@ -122,6 +158,7 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
     if (!model || !canSend) return
     const text = input.trim()
     const history = [...dialog.turns, { role: 'user' as const, text }]
+    activityRef.current = true
     setDialogs((prev) => ({ ...prev, [mode]: { ...prev[mode], turns: history } }))
     setInput('')
     if (inputRef.current) inputRef.current.style.height = 'auto'
@@ -138,7 +175,21 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
       }))
       onBalanceSpent()
     } catch (e) {
-      // Реплика пользователя остаётся в ленте — можно исправить и повторить
+      // Реплика не сохранена на сервере — убираем её из ленты и возвращаем
+      // в поле ввода, чтобы исправить и отправить заново без дублей.
+      setDialogs((prev) => ({
+        ...prev,
+        [mode]: {
+          ...prev[mode],
+          turns: prev[mode].turns.slice(0, -1),
+        },
+      }))
+      setInput(text)
+      if (inputRef.current) {
+        const el = inputRef.current
+        el.style.height = 'auto'
+        el.style.height = `${Math.min(el.scrollHeight, MAX_HEIGHT_PX)}px`
+      }
       notify(e instanceof Error ? e.message : 'Неизвестная ошибка')
       haptic('error')
     } finally {

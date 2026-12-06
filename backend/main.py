@@ -20,13 +20,13 @@ import os
 import shutil
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import admin as admin_router_module
@@ -38,9 +38,11 @@ from auth import get_current_user, get_current_user_or_bot
 from config import settings
 from database import SessionLocal, get_db, init_db
 from telegram_bot import send_video_to_user
-from models import AiLedger, Generation, ReferenceFile, Template, User
+from models import AiLedger, ChatMessage, Generation, ReferenceFile, Template, User
 from schemas import (
     AiModelResponse,
+    ChatHistoryMessage,
+    ChatHistoryResponse,
     ChatModelResponse,
     ChatRequest,
     ChatResponse,
@@ -359,6 +361,16 @@ async def list_ai_models(db: AsyncSession = Depends(get_db)):
 # Чат: текстовые модели (вкладка «Чат»)
 # ---------------------------------------------------------------------------
 
+# Сколько дней хранится история чата (server-side), потом автоудаление
+CHAT_RETENTION_DAYS = 14
+
+
+async def cleanup_old_chat_messages(db: AsyncSession) -> None:
+    """Удаляет реплики чата старше CHAT_RETENTION_DAYS (автоудаление по TTL)."""
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=CHAT_RETENTION_DAYS)
+    await db.execute(delete(ChatMessage).where(ChatMessage.created_at < cutoff))
+
+
 @app.get("/api/chat-models", response_model=list[ChatModelResponse])
 async def list_chat_models():
     """Текстовые модели для вкладки «Чат» (каталог — CHAT_MODELS)."""
@@ -430,12 +442,87 @@ async def chat(
         amount=charge * 0.005,
         description=f"Чат {CHAT_MODELS[req.model_id]['name']}: {consumed:.2f} кредитов Kie.ai",
     ))
+    # Сохраняем пару «реплика пользователя + ответ модели» в историю (TTL 14 дней).
+    # Только при успехе: при ошибке фронт откатывает свою реплику, дублей в БД нет.
+    db.add(ChatMessage(
+        user_id=user.id,
+        mode=req.mode if req.mode in ("default", "psychologist") else "default",
+        role="user",
+        text=turns[-1].text,
+    ))
+    db.add(ChatMessage(
+        user_id=user.id,
+        mode=req.mode if req.mode in ("default", "psychologist") else "default",
+        role="assistant",
+        text=text,
+        credits_used=charge,
+    ))
+    await cleanup_old_chat_messages(db)
     await db.commit()
     # Перечитываем баланс: UPDATE без synchronize_session не обновляет объект.
     # Баланс мог уйти в минус, если фактическая стоимость выше остатка —
     # отдаём как есть, следующее пополнение покроет разницу.
     await db.refresh(user)
     return ChatResponse(text=text, credits_used=charge, balance=user.credits)
+
+
+@app.post("/api/chat-clear")
+async def chat_clear(
+    mode: str = "default",
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Удалить сохранённый диалог одного режима («Очистить диалог» во фронте)."""
+    if mode not in ("default", "psychologist"):
+        raise HTTPException(status_code=400, detail="Недопустимый режим")
+    await db.execute(
+        delete(ChatMessage).where(
+            ChatMessage.user_id == user.id,
+            ChatMessage.mode == mode,
+        )
+    )
+    await db.commit()
+    return {"status": "ok"}
+
+
+@app.get("/api/chat-history", response_model=ChatHistoryResponse)
+async def chat_history(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Сохранённые диалоги вкладки «Чат» по режимам (последние 40 реплик на режим).
+    Записи старше CHAT_RETENTION_DAYS удаляются на лету (автоудаление 14 дней).
+    """
+    await cleanup_old_chat_messages(db)
+    await db.commit()
+
+    result = await db.execute(
+        select(ChatMessage)
+        .where(ChatMessage.user_id == user.id)
+        .order_by(ChatMessage.id.desc())
+        .limit(80)  # 40 реплик x 2 режима — из них собираем последние по каждому
+    )
+    rows = list(result.scalars().all())
+    by_mode: dict[str, list[ChatMessage]] = {"default": [], "psychologist": []}
+    for msg in reversed(rows):  # старые -> новые
+        if msg.mode in by_mode and len(by_mode[msg.mode]) < 40:
+            by_mode[msg.mode].append(msg)
+
+    return ChatHistoryResponse(
+        default=[
+            ChatHistoryMessage(
+                role=m.role, text=m.text, credits_used=m.credits_used, created_at=m.created_at,
+            )
+            for m in by_mode["default"]
+        ],
+        psychologist=[
+            ChatHistoryMessage(
+                role=m.role, text=m.text, credits_used=m.credits_used, created_at=m.created_at,
+            )
+            for m in by_mode["psychologist"]
+        ],
+    )
 
 
 # ---------------------------------------------------------------------------

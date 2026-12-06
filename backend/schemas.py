@@ -287,6 +287,20 @@ class ChatRequest(BaseModel):
     mode: str = "default"
 
 
+class ChatHistoryMessage(BaseModel):
+    """Реплика из сохранённой истории чата."""
+    role: str                       # 'user' | 'assistant'
+    text: str
+    credits_used: float = 0.0       # стоимость ответа в коинах (для assistant)
+    created_at: datetime
+
+
+class ChatHistoryResponse(BaseModel):
+    """GET /api/chat-history — сохранённые диалоги по режимам (14 дней)."""
+    default: list[ChatHistoryMessage]
+    psychologist: list[ChatHistoryMessage]
+
+
 class ChatModelResponse(BaseModel):
     """GET /api/chat-models — текстовая модель для вкладки «Чат»."""
     model_id: str
