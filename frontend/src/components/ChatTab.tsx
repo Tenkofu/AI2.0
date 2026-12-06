@@ -1,8 +1,10 @@
 /**
  * ChatTab.tsx — вкладка «Чат» внутри Create:
- *   - верх: активная модель (название + описание + цены $/1M токенов);
+ *   - верх: активная модель (название + описание), переключатель режимов
+ *     «Собеседник» / «Психолог» (у каждого своя история диалога);
  *   - лента сообщений: реплики пользователя справа, ответы модели слева,
  *     под каждым ответом — сколько коинов списано за него;
+ *   - диалоги хранятся в localStorage и переживают перезапуск Mini App;
  *   - поле ввода + кнопка отправки; ответ приходит синхронно (POST /api/chat);
  *   - стоимость по токенам: бэкенд списывает фактический credits_consumed
  *     Kie.ai (округление вверх, минимум 1 коин) и возвращает новый баланс.
@@ -20,15 +22,55 @@ interface Props {
   notify: (message: string) => void
 }
 
+type ChatMode = 'default' | 'psychologist'
+
+/** История одного режима: реплики + стоимость ответов */
+interface DialogState {
+  turns: ChatTurn[]
+  costs: Record<number, number> // индекс ответа -> коины
+}
+
+const EMPTY_DIALOG: DialogState = { turns: [], costs: {} }
+
+/** Диалоги сохраняются в localStorage — переживают перезапуск Mini App */
+const STORAGE_KEY = 'chat-history-v1'
+const MAX_HEIGHT_PX = 120
+
+function loadState(): { mode: ChatMode; dialogs: Record<ChatMode, DialogState> } {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as {
+        mode?: ChatMode
+        dialogs?: Partial<Record<ChatMode, DialogState>>
+      }
+      if (parsed.dialogs) {
+        return {
+          mode: parsed.mode === 'psychologist' ? 'psychologist' : 'default',
+          dialogs: {
+            default: parsed.dialogs.default ?? EMPTY_DIALOG,
+            psychologist: parsed.dialogs.psychologist ?? EMPTY_DIALOG,
+          },
+        }
+      }
+    }
+  } catch {
+    // Повреждённый localStorage — начинаем с чистых диалогов
+  }
+  return { mode: 'default', dialogs: { default: EMPTY_DIALOG, psychologist: EMPTY_DIALOG } }
+}
+
 export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
   const [model, setModel] = useState<ChatModel | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [turns, setTurns] = useState<ChatTurn[]>([])
-  const [costs, setCosts] = useState<Record<number, number>>({}) // индекс ответа -> коины
+  const initial = useRef(loadState())
+  /** Режим: 'default' — обычный ассистент, 'psychologist' — «Собеседник/Психолог» */
+  const [mode, setMode] = useState<ChatMode>(initial.current.mode)
+  /** У каждого режима своя история — переключение её не теряет */
+  const [dialogs, setDialogs] = useState<Record<ChatMode, DialogState>>(initial.current.dialogs)
+  const dialog = dialogs[mode]
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
-  /** Режим: 'default' — обычный ассистент, 'psychologist' — «Собеседник/Психолог» */
-  const [mode, setMode] = useState<'default' | 'psychologist'>('default')
   const bottomRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -38,21 +80,34 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
       .catch((e) => setLoadError(e instanceof Error ? e.message : 'Ошибка загрузки'))
   }, [])
 
+  // Сохраняем диалоги при каждом изменении
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ mode, dialogs }))
+    } catch {
+      // localStorage мог быть переполнен — история просто не сохранится
+    }
+  }, [mode, dialogs])
+
   // Автопрокрутка к последнему сообщению
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [turns, sending])
+  }, [dialog.turns, sending])
 
   const canSend =
     !!model && !sending && input.trim().length > 0 && credits >= 1
 
-  /** Смена режима: диалог сбрасывается — системный промпт действует с чистого листа */
-  function switchMode(next: 'default' | 'psychologist') {
+  /** Смена режима: просто переключаемся — у каждого режима своя сохранённая история */
+  function switchMode(next: ChatMode) {
     if (mode === next) return
     haptic('light')
     setMode(next)
-    setTurns([])
-    setCosts({})
+  }
+
+  /** Очистить диалог текущего режима */
+  function clearDialog() {
+    haptic('light')
+    setDialogs((prev) => ({ ...prev, [mode]: EMPTY_DIALOG }))
   }
 
   /** Авторазмер textarea: растёт по содержимому до ~5 строк */
@@ -60,22 +115,27 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
     setInput(e.target.value)
     const el = e.target
     el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, 120)}px`
+    el.style.height = `${Math.min(el.scrollHeight, MAX_HEIGHT_PX)}px`
   }
 
   async function submit() {
     if (!model || !canSend) return
     const text = input.trim()
-    const history = [...turns, { role: 'user' as const, text }]
-    setTurns(history)
+    const history = [...dialog.turns, { role: 'user' as const, text }]
+    setDialogs((prev) => ({ ...prev, [mode]: { ...prev[mode], turns: history } }))
     setInput('')
     if (inputRef.current) inputRef.current.style.height = 'auto'
     setSending(true)
     try {
       const res = await sendChat(model.model_id, history, mode)
       haptic('success')
-      setTurns([...history, { role: 'assistant', text: res.text }])
-      setCosts((prev) => ({ ...prev, [history.length]: res.credits_used }))
+      setDialogs((prev) => ({
+        ...prev,
+        [mode]: {
+          turns: [...history, { role: 'assistant', text: res.text }],
+          costs: { ...prev[mode].costs, [history.length]: res.credits_used },
+        },
+      }))
       onBalanceSpent()
     } catch (e) {
       // Реплика пользователя остаётся в ленте — можно исправить и повторить
@@ -132,7 +192,7 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
       </div>
 
       {/* Дисклеймер режима «Психолог»: показываем, пока диалог не начат */}
-      {mode === 'psychologist' && (
+      {mode === 'psychologist' && dialog.turns.length === 0 && (
         <div className="rounded-xl bg-amber-400/10 p-3 text-[11px] leading-snug text-amber-200/90">
           <p className="font-semibold">Режим «Собеседник / Психолог»</p>
           <p className="mt-1">
@@ -146,9 +206,15 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
       )}
 
       {/* Лента сообщений */}
-      {turns.length > 0 && (
+      {dialog.turns.length > 0 && (
         <div className="space-y-2">
-          {turns.map((t, i) =>
+          <button
+            onClick={clearDialog}
+            className="mx-auto block rounded-lg bg-white/5 px-3 py-1 text-[11px] opacity-50 active:scale-95 transition"
+          >
+            Очистить диалог
+          </button>
+          {dialog.turns.map((t, i) =>
             t.role === 'user' ? (
               <div key={i} className="flex justify-end">
                 <p className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-indigo-500 px-3 py-2 text-sm">
@@ -160,9 +226,9 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
                 <p className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-bl-sm bg-white/10 px-3 py-2 text-sm">
                   {t.text}
                 </p>
-                {costs[i] !== undefined && (
+                {dialog.costs[i] !== undefined && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/10 px-2 py-0.5 text-[10px] text-amber-200/80">
-                    🪙 <span className="font-semibold text-amber-200">{costs[i]}</span> за ответ
+                    🪙 <span className="font-semibold text-amber-200">{dialog.costs[i]}</span> за ответ
                   </span>
                 )}
               </div>
@@ -171,7 +237,7 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
         </div>
       )}
 
-      {turns.length === 0 && (
+      {dialog.turns.length === 0 && (
         <p className="rounded-xl bg-white/5 p-3 text-sm opacity-60">
           Задайте вопрос — модель ответит здесь. Диалог помнит контекст: можно уточнять.
         </p>
