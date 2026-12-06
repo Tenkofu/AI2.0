@@ -86,9 +86,8 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
         </p>
         <p className="font-semibold text-sm">{model.name}</p>
         <p className="mt-0.5 text-[11px] leading-snug opacity-50">{model.description}</p>
-        <p className="mt-1.5 text-[11px] opacity-60">
-          Оплата по токенам: ${model.price_in}/1M ввод · ${model.price_out}/1M вывод.
-          Обычная реплика — примерно 1–2 коина.
+        <p className="mt-1.5 text-[11px] leading-snug opacity-60">
+          Одно сообщение — примерно 1–2 коина. Точная стоимость видна под каждым ответом.
         </p>
       </div>
 
