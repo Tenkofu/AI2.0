@@ -150,6 +150,124 @@ DIRECT_AI_MODELS: dict[str, dict[str, Any]] = {
             _select("output_format", "Формат файла", ["jpg", "png"], "jpg", ui="segmented"),
         ],
     },
+    # ------------------------------------------------- nano-banana PRO/2.1/Lite
+    # docs.kie.ai/market/google/pro-image-to-image (Nano Banana Pro):
+    # prompt <= 20000, image_input (до 8), aspect_ratio, resolution, output_format.
+    "nano-banana-pro": {
+        "name": "NanoBanana PRO",
+        "description": "Флагман Google Gemini 3 Pro Image: точный текст на картинке и детализация",
+        "kind": "image",
+        "required_photos": 0,
+        "price_credits": 35,
+        "cost_usd": 0.0,
+        "ai_provider": "Google Gemini Image",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("aspect_ratio", "Соотношение сторон",
+                    ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4",
+                     "9:16", "16:9", "21:9", "auto"],
+                    "1:1", ""),
+            _select("resolution", "Разрешение", ["1K", "2K", "4K"], "1K",
+                    "", ui="segmented"),
+            _select("output_format", "Формат файла", ["png", "jpg"], "png", ui="segmented"),
+        ],
+    },
+    # docs.kie.ai/market/google/nanobanana-2-1: та же схема, что nano-banana-2
+    "nano-banana-2-1": {
+        "name": "NanoBanana 2.1",
+        "description": "Новее Nano Banana 2: генерация из текста, по фото или их комбинации",
+        "kind": "image",
+        "required_photos": 0,
+        "price_credits": 25,
+        "cost_usd": 0.0,
+        "ai_provider": "Google Gemini Image",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("aspect_ratio", "Соотношение сторон",
+                    ["auto", "1:1", "2:3", "3:2", "1:4", "4:1", "4:3", "3:4",
+                     "4:5", "5:4", "1:8", "8:1", "9:16", "16:9", "21:9"],
+                    "auto", "auto — модель подберёт формат под промпт"),
+            _select("resolution", "Разрешение", ["1K", "2K", "4K"], "1K",
+                    "", ui="segmented"),
+            _select("output_format", "Формат файла", ["jpg", "png"], "jpg", ui="segmented"),
+        ],
+    },
+    # docs.kie.ai/market/google/nano-banana-2-lite: prompt, image_urls
+    # (опционально), aspect_ratio — только эти поля.
+    "nano-banana-2-lite": {
+        "name": "NanoBanana 2 Lite",
+        "description": "Легковесная Nano Banana: быстро и дёшево, текст или фото",
+        "kind": "image",
+        "required_photos": 0,
+        "price_credits": 15,
+        "cost_usd": 0.0,
+        "ai_provider": "Google Gemini Image",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("aspect_ratio", "Соотношение сторон",
+                    ["auto", "1:1", "2:3", "3:2", "4:3", "3:4", "9:16", "16:9", "21:9"],
+                    "auto", "auto — модель подберёт формат под промпт"),
+        ],
+    },
+    # ----------------------------------------------- seedream 5.0 pro (edit)
+    # docs.kie.ai/market/seedream/5-pro-image-to-image: prompt <= 5000,
+    # image_urls ОБЯЗАТЕЛЬНЫ (до 10), aspect_ratio и quality обязательны.
+    "seedream/5-pro-image-to-image": {
+        "name": "Seedream 5 Pro — редактирование фото",
+        "description": "Флагман Seedream 5 Pro: перерисовка фото по описанию, до 10 референсов",
+        "kind": "image",
+        "required_photos": 1,
+        "price_credits": 30,
+        "cost_usd": 0.0,
+        "ai_provider": "ByteDance Seedream",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("aspect_ratio", "Соотношение сторон",
+                    ["1:1", "4:3", "3:4", "16:9", "9:16", "2:3", "3:2", "21:9"],
+                    "1:1", "Обязательное поле Kie.ai"),
+            _select("quality", "Качество", ["basic", "high"], "basic",
+                    "basic — 1K, high — 2K (дороже вдвое)", ui="segmented"),
+            _select("output_format", "Формат файла", ["png", "jpeg"], "png", ui="segmented"),
+        ],
+    },
+    # ------------------------------------------------------- wan 2.7 (image)
+    # docs.kie.ai/market/wan/2-7-image: prompt <= 5000, input_urls
+    # (опционально, до 9), aspect_ratio, n, resolution 1K/2K.
+    "wan/2-7-image": {
+        "name": "WAN 2.7",
+        "description": "Alibaba Wan: генерация по описанию, хорошо пишет текст на картинке",
+        "kind": "image",
+        "required_photos": 0,
+        "price_credits": 30,
+        "cost_usd": 0.0,
+        "ai_provider": "Alibaba Wan",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("resolution", "Разрешение", ["1K", "2K"], "2K",
+                    "4K доступна у Pro-версии на Kie.ai", ui="segmented"),
+        ],
+    },
+    # ------------------------------------------------------- gpt image 2
+    # docs.kie.ai/market/gpt/gpt-image-2-text-to-image: prompt <= 20000,
+    # aspect_ratio (по умолчанию auto), resolution 1K/2K/4K.
+    "gpt-image-2-text-to-image": {
+        "name": "GPT Image 2",
+        "description": "OpenAI GPT Image 2: точное следование инструкции и плотный текст",
+        "kind": "image",
+        "required_photos": 0,
+        "price_credits": 25,
+        "cost_usd": 0.0,
+        "ai_provider": "OpenAI GPT Image",
+        "prompt_limit": 5000,
+        "fields": [
+            _select("aspect_ratio", "Соотношение сторон",
+                    ["auto", "1:1", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5",
+                     "16:9", "9:16", "2:1", "1:2"],
+                    "auto", "auto — модель подберёт формат под промпт"),
+            _select("resolution", "Разрешение", ["1K", "2K", "4K"], "1K",
+                    "", ui="segmented"),
+        ],
+    },
     # ------------------------------------------------------------------ kling
     "kling-2.6/text-to-video": {
         "name": "Kling 2.6 — текст → видео",
@@ -531,6 +649,24 @@ PRICE_RULES: dict[str, dict[str, dict[str, float]]] = {
     },
     "nano-banana-2": {
         "resolution": {"2K": 2.0, "4K": 4.0},
+    },
+    # Базы ниже — цены Kie при дефолтном 1K (kie.ai: Pro 35, 2.1 25, Lite 15);
+    # множители 2K/4K — оценка x2/x4, сверить с kie.ai/pricing при сомнении
+    "nano-banana-pro": {
+        "resolution": {"2K": 2.0, "4K": 4.0},
+    },
+    "nano-banana-2-1": {
+        "resolution": {"2K": 2.0, "4K": 4.0},
+    },
+    "gpt-image-2-text-to-image": {
+        "resolution": {"2K": 2.0, "4K": 4.0},
+    },
+    "seedream/5-pro-image-to-image": {
+        "quality": {"high": 2.0},   # high = 2K против basic 1K
+    },
+    # База 30 = цена 2K (дефолт Kie); 1K — оценка x0.5
+    "wan/2-7-image": {
+        "resolution": {"1K": 0.5},
     },
     "kling-2.6/text-to-video": {
         "duration": {"5": 1.0, "10": 2.0},

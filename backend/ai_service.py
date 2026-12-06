@@ -308,9 +308,15 @@ def _build_kie_input_base(
         inp["image_url"] = image_urls[0]
         return inp
 
-    # Google Gemini Image (nano-banana-2): фото уходят массивом image_input
-    if model_id.startswith("nano-banana") and image_urls:
+    # Google Gemini Image (nano-banana-*): фото уходят массивом image_input;
+    # исключение — nano-banana-2-lite, у него фото в поле image_urls
+    if model_id.startswith("nano-banana") and model_id != "nano-banana-2-lite" and image_urls:
         inp["image_input"] = image_urls
+        return inp
+
+    # Wan 2.7 Image: фото уходят массивом input_urls
+    if model_id.startswith("wan/2-7") and image_urls:
+        inp["input_urls"] = image_urls
         return inp
 
     if image_urls:
@@ -337,6 +343,7 @@ _PROTECTED_INPUT_KEYS = frozenset({
 FORCED_PARAMS: dict[str, dict[str, Any]] = {
     "seedream/4.5-text-to-image": {"nsfw_checker": True},
     "seedream/4.5-edit": {"nsfw_checker": True},
+    "seedream/5-pro-image-to-image": {"nsfw_checker": True},
 }
 
 
