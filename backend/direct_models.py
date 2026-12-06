@@ -497,6 +497,58 @@ DIRECT_AI_MODELS: dict[str, dict[str, Any]] = {
             _select("resolution", "Разрешение", ["720p", "1080p"], "720p", H_RESOLUTION, ui="segmented"),
         ],
     },
+    # ---------------------------------------------------- wan 3.0 / 3.0 prime
+    # docs.kie.ai/market/wan/3-0-video: prompt <= 20000, фото — строго
+    # first_frame_url (одно, нельзя совмещать с reference_*); duration —
+    # целые секунды 2..30 (с референс-видео: вход + выход <= 30);
+    # resolution 480P/720P/1080P; audio по умолчанию true.
+    # Биллинг per-second (kie.ai/wan3.0-video): 8 кр/с 480P, 16 — 720P,
+    # 32 — 1080P; Prime (kie.ai/wan3.0-video-prime): 12.2 / 25.2 / 50.4,
+    # у Prime тариф считается от (длительность входа + выхода) — фактический
+    # расход при референс-видео покрывает сверка creditsConsumed.
+    # База = 720P x 5с (дефолт формы): 16 x 5 = 80, Prime 25.2 x 5 = 126.
+    "wan/3-0-video": {
+        "name": "Wan 3.0 — фото → видео",
+        "description": "Фото становится первым кадром: ролик до 30 секунд со звуком",
+        "kind": "video",
+        "required_photos": 1,
+        "price_credits": 80,
+        "cost_usd": 0.40,
+        "ai_provider": "Alibaba Wan",
+        "prompt_limit": 20000,
+        "fields": [
+            _select("resolution", "Разрешение", ["480P", "720P", "1080P"], "720P",
+                    "480P — самый дешёвый тариф", ui="segmented"),
+            _select("aspect_ratio", "Соотношение сторон",
+                    ["adaptive", "16:9", "4:3", "1:1", "3:4", "9:16"],
+                    "adaptive", "adaptive — модель подберёт формат под фото и промпт"),
+            _num("duration", "Длительность (с)", default=5, minimum=2, maximum=30, integer=True,
+                 hint="2–30 секунд, биллинг Kie.ai — за каждую секунду"),
+            _bool("audio", "Звук", True,
+                  "Ролик генерируется со звуковой дорожкой (по умолчанию у Kie.ai)"),
+        ],
+    },
+    "wan/3-0-video-prime": {
+        "name": "Wan 3.0 Prime — фото → видео",
+        "description": "Старшая версия Wan 3.0: качество выше, генерация быстрее",
+        "kind": "video",
+        "required_photos": 1,
+        "price_credits": 126,
+        "cost_usd": 0.63,
+        "ai_provider": "Alibaba Wan",
+        "prompt_limit": 20000,
+        "fields": [
+            _select("resolution", "Разрешение", ["480P", "720P", "1080P"], "720P",
+                    "480P — самый дешёвый тариф", ui="segmented"),
+            _select("aspect_ratio", "Соотношение сторон",
+                    ["adaptive", "16:9", "4:3", "1:1", "3:4", "9:16"],
+                    "adaptive", "adaptive — модель подберёт формат под фото и промпт"),
+            _num("duration", "Длительность (с)", default=5, minimum=2, maximum=30, integer=True,
+                 hint="2–30 секунд, биллинг Kie.ai — за каждую секунду"),
+            _bool("audio", "Звук", True,
+                  "Ролик генерируется со звуковой дорожкой (по умолчанию у Kie.ai)"),
+        ],
+    },
     # ----------------------------------------------------------------- hailuo
     "hailuo/2-3-image-to-video-pro": {
         "name": "Hailuo 2.3 Pro — фото → видео",
@@ -711,6 +763,16 @@ PRICE_RULES: dict[str, dict[str, dict[str, float]]] = {
     "wan/2-5-image-to-video": {
         "duration": {"5": 1.0, "10": 2.0},
         "resolution": {"720p": 1.0, "1080p": 1.5},
+    },
+    # per-second биллинг: множитель = длительность / 5 (дефолт).
+    # wan/3-0: 8/16/32 кр/с — база 720P; prime: 12.2/25.2/50.4 — база 720P.
+    "wan/3-0-video": {
+        "duration": {str(n): round(n / 5, 3) for n in range(2, 31)},
+        "resolution": {"480P": 0.5, "1080P": 2.0},
+    },
+    "wan/3-0-video-prime": {
+        "duration": {str(n): round(n / 5, 3) for n in range(2, 31)},
+        "resolution": {"480P": 0.484, "1080P": 2.0},
     },
     "hailuo/2-3-image-to-video-pro": {
         "duration": {"6": 1.0, "10": 1.67},
