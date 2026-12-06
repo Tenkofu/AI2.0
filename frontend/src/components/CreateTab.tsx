@@ -389,8 +389,8 @@ export default function CreateTab({ credits, history, onSubmitted, notify, onBal
         onChange={handleFileChange}
       />
 
-      {/* Последние результаты */}
-      {recent.length > 0 && (
+      {/* Последние результаты (в чате не показываем) */}
+      {category !== 'chat' && recent.length > 0 && (
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-wide opacity-60">
             Последние результаты

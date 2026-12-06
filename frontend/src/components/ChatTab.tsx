@@ -144,7 +144,7 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
       <div ref={bottomRef} />
 
       {/* Поле ввода */}
-      <div className="sticky bottom-2 flex items-end gap-2">
+      <div className="flex items-end gap-2">
         <textarea
           rows={1}
           value={input}
