@@ -57,6 +57,7 @@ export interface GenerationHistory {
   rating: number | null
   error_message: string | null
   media_type?: 'video' | 'image'  // text-to-image модели отдают картинку
+  price_paid: number              // сколько коинов списано за генерацию
   created_at: string
 }
 

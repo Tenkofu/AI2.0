@@ -988,6 +988,7 @@ async def my_generations(
             rating=g.rating,
             error_message=g.error_message,
             media_type=g.media_type or "video",
+            price_paid=g.price_paid,
             created_at=g.created_at,
         )
         for g, name in result.all()

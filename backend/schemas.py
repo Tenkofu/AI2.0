@@ -65,6 +65,7 @@ class GenerationHistoryResponse(BaseModel):
     rating: int | None                       # оценка пользователя 0..10
     error_message: str | None
     media_type: str = "video"                # 'video' или 'image'
+    price_paid: int = 0                      # сколько коинов списано (0 — ещё не списано)
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
