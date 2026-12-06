@@ -319,6 +319,19 @@ def _build_kie_input_base(
         inp["input_urls"] = image_urls
         return inp
 
+    # Wan 3.0: фото — строго первым кадром (first_frame_url, одно фото);
+    # при наличии референс-видео — режим референсов (reference_*_urls),
+    # потому что first_frame_* с reference_* сочетать нельзя (docs.kie.ai).
+    if model_id.startswith("wan/3-0"):
+        if video_url:
+            if image_urls:
+                inp["reference_image_urls"] = image_urls
+            inp["reference_video_urls"] = [video_url]
+            return inp
+        if image_urls:
+            inp["first_frame_url"] = image_urls[0]
+        return inp
+
     if image_urls:
         inp["image_urls"] = image_urls
     if model_id.startswith("kling"):
@@ -334,7 +347,7 @@ def _build_kie_input_base(
 # prompt и все фото/видео-слоты формирует только _build_kie_input_base.
 _PROTECTED_INPUT_KEYS = frozenset({
     "prompt", "image_urls", "image_url", "image_input", "input_urls", "video_urls",
-    "kling_elements", "reference_image_urls", "reference_video_urls",
+    "kling_elements", "reference_image_urls", "reference_video_urls", "first_frame_url",
 })
 
 # Параметры, принудительно задаваемые сервером: клиент не может их ни
@@ -372,15 +385,19 @@ def _build_kie_input(
 def supports_reference_video(model_id: str) -> bool:
     """
     True, если _build_kie_input РЕАЛЬНО передаёт video_url в Kie.ai
-    для этой модели (сейчас — семейство motion-control и Seedance 2.x
-    через reference_video_urls).
+    для этой модели (сейчас — семейство motion-control, Seedance 2.x
+    и Wan 3.0 через reference_video_urls).
 
     Единственный источник правды для админки: блок «Референс-видео»
     в форме шаблона показывается только для таких моделей.
     Менять ВМЕСТЕ с _build_kie_input. Сравнение регистрозависимое —
     зеркалит поведение _build_kie_input.
     """
-    return "motion-control" in model_id or model_id.startswith(SEEDANCE_2_PREFIX)
+    return (
+        "motion-control" in model_id
+        or model_id.startswith(SEEDANCE_2_PREFIX)
+        or model_id.startswith("wan/3-0")
+    )
 
 
 # ---------------------------------------------------------------------------

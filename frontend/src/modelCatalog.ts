@@ -187,6 +187,20 @@ export const MODEL_CATALOG: CatalogProvider[] = [
         kind: 'video',
         maxPhotos: 1,
       },
+      {
+        id: 'wan/3-0-video',
+        label: 'Wan 3.0 — фото → видео (первый кадр)',
+        hint: 'До 30 секунд со звуком; работает и без фото — только по тексту. Фото становится первым кадром.',
+        kind: 'video',
+        maxPhotos: 1,
+      },
+      {
+        id: 'wan/3-0-video-prime',
+        label: 'Wan 3.0 Prime — фото → видео',
+        hint: 'Старшая версия Wan 3.0: качество выше, фото как первый кадр или референсы.',
+        kind: 'video',
+        maxPhotos: 1,
+      },
     ],
   },
   {
