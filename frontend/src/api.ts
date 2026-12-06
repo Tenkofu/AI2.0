@@ -12,6 +12,9 @@
 import type {
   AdminUserHistoryEntry,
   AiModel,
+  ChatModel,
+  ChatResponse,
+  ChatTurn,
   ErrorEntry,
   FinanceResponse,
   GenerateResponse,
@@ -331,6 +334,28 @@ export async function setMaintenance(enabled: boolean): Promise<void> {
 export async function fetchErrors(): Promise<ErrorEntry[]> {
   const res = await fetch(`${API_URL}/api/admin/errors`, {
     headers: authHeaders(),
+  })
+  if (!res.ok) return parseError(res)
+  return res.json()
+}
+
+/** GET /api/chat-models — каталог текстовых моделей для вкладки «Чат» */
+export async function fetchChatModels(): Promise<ChatModel[]> {
+  const res = await fetch(`${API_URL}/api/chat-models`)
+  if (!res.ok) return parseError(res)
+  return res.json()
+}
+
+/**
+ * POST /api/chat — реплика в текстовую модель (синхронно).
+ * turns — вся история диалога (user/assistant); стоимость списывается
+ * по фактическому credits_consumed Kie.ai, ответ содержит новый баланс.
+ */
+export async function sendChat(modelId: string, turns: ChatTurn[]): Promise<ChatResponse> {
+  const res = await fetch(`${API_URL}/api/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ model_id: modelId, turns }),
   })
   if (!res.ok) return parseError(res)
   return res.json()

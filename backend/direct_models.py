@@ -834,3 +834,20 @@ def validate_model_params(model_id: str, raw: Any) -> dict[str, Any]:
             out[key] = sval
 
     return out
+
+
+# ---------------------------------------------------------------------------
+# Чат: текстовые модели (вкладка «Чат» на фронтенде)
+# ---------------------------------------------------------------------------
+# Синхронный OpenAI Responses-совместимый эндпоинт POST /codex/v1/responses
+# (docs.kie.ai/market/chat/*). Биллинг по токенам, поэтому фиксированной
+# цены нет: Kie возвращает credits_consumed за запрос, ровно его списываем.
+# Цены — $ за 1M токенов (вход/выход), kie.ai/market/openai, 2026-12.
+CHAT_MODELS: dict[str, dict[str, Any]] = {
+    "gpt-6-2-astra": {
+        "name": "ChatGPT 6.2 Astra",
+        "description": "Флагман OpenAI: сложные задачи, код, анализ документов. 1M контекст",
+        "price_in": 2.4,    # $ за 1M input-токенов
+        "price_out": 12.0,  # $ за 1M output-токенов
+    },
+}

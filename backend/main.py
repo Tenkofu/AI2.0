@@ -15,6 +15,7 @@ main.py — точка входа: приложение FastAPI и все HTTP-�
 """
 import json
 import logging
+import math
 import os
 import shutil
 import uuid
@@ -40,6 +41,9 @@ from telegram_bot import send_video_to_user
 from models import AiLedger, Generation, ReferenceFile, Template, User
 from schemas import (
     AiModelResponse,
+    ChatModelResponse,
+    ChatRequest,
+    ChatResponse,
     GenerationHistoryResponse,
     GenerationResponse,
     MeResponse,
@@ -70,7 +74,13 @@ REFERENCE_DIR.mkdir(parents=True, exist_ok=True)
 # шаблон (is_system=True, скрыт из галереи трендов), а цена берётся из этого
 # системного шаблона (админ может поменять в админке).
 # ---------------------------------------------------------------------------
-from direct_models import DIRECT_AI_MODELS, PRICE_RULES, compute_price, validate_model_params  # noqa: E402
+from direct_models import (  # noqa: E402
+    CHAT_MODELS,
+    DIRECT_AI_MODELS,
+    PRICE_RULES,
+    compute_price,
+    validate_model_params,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -343,6 +353,84 @@ async def list_ai_models(db: AsyncSession = Depends(get_db)):
         for model_id, info in DIRECT_AI_MODELS.items()
         if model_id not in disabled_models
     ]
+
+
+# ---------------------------------------------------------------------------
+# Чат: текстовые модели (вкладка «Чат»)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/chat-models", response_model=list[ChatModelResponse])
+async def list_chat_models():
+    """Текстовые модели для вкладки «Чат» (каталог — CHAT_MODELS)."""
+    return [
+        ChatModelResponse(
+            model_id=model_id,
+            name=info["name"],
+            description=info["description"],
+            price_in=info["price_in"],
+            price_out=info["price_out"],
+        )
+        for model_id, info in CHAT_MODELS.items()
+    ]
+
+
+@app.post("/api/chat", response_model=ChatResponse)
+async def chat(
+    req: ChatRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Синхронный запрос к текстовой модели Kie.ai.
+
+    Стоимость НЕ фиксирована: Kie.ai биллит по токенам и возвращает
+    credits_consumed за запрос — списываем его (округление вверх,
+    минимум 1 коин). Если баланса не хватило на фактическую стоимость,
+    списываем весь остаток (ответ всё равно возвращаем).
+    """
+    if req.model_id not in CHAT_MODELS:
+        raise HTTPException(status_code=400, detail="Эта чат-модель недоступна")
+    turns = [t for t in req.turns if t.text.strip()]
+    if not turns or turns[-1].role != "user":
+        raise HTTPException(status_code=400, detail="Последняя реплика должна быть от пользователя")
+    if len(turns) > 40:
+        raise HTTPException(status_code=400, detail="Слишком длинный диалог: максимум 40 реплик")
+    user_turns_text = " ".join(t.text for t in turns if t.role == "user")
+    if find_banned(user_turns_text):
+        raise HTTPException(
+            status_code=400,
+            detail="Сообщение нарушает правила: откровенный контент 18+ запрещён",
+        )
+    if user.credits < 1:
+        raise HTTPException(status_code=402, detail="Недостаточно коинов для чата")
+
+    try:
+        text, consumed = await ai_service.chat_completion(
+            req.model_id,
+            [{"role": t.role, "text": t.text} for t in turns],
+        )
+    except ai_service.AIServiceError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+    charge = max(1, math.ceil(consumed))
+    await db.execute(
+        update(User)
+        .where(User.id == user.id)
+        .values(credits=User.credits - charge)
+        .execution_options(synchronize_session=False)
+    )
+    db.add(AiLedger(
+        ai_provider="Kie.ai",
+        operation_type="expense",
+        amount=charge * 0.005,
+        description=f"Чат {CHAT_MODELS[req.model_id]['name']}: {consumed:.2f} кредитов Kie.ai",
+    ))
+    await db.commit()
+    # Перечитываем баланс: UPDATE без synchronize_session не обновляет объект.
+    # Баланс мог уйти в минус, если фактическая стоимость выше остатка —
+    # отдаём как есть, следующее пополнение покроет разницу.
+    await db.refresh(user)
+    return ChatResponse(text=text, credits_used=charge, balance=user.credits)
 
 
 # ---------------------------------------------------------------------------

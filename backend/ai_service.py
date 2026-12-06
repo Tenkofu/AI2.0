@@ -541,3 +541,59 @@ async def generate_video_kie(
         raise AIServiceError(
             f"Таймаут: Kie.ai не завершил генерацию за {POLL_TIMEOUT_SECONDS // 60} минут"
         )
+
+
+# ---------------------------------------------------------------------------
+# Чат (текстовые модели): синхронный OpenAI Responses-совместимый эндпоинт
+# ---------------------------------------------------------------------------
+# docs.kie.ai/market/chat/*: POST /codex/v1/responses, stream=false.
+# Биллинг по токенам; Kie возвращает credits_consumed — фактическую
+# стоимость запроса, её и списываем с пользователя.
+KIE_CHAT_URL = "https://api.kie.ai/codex/v1/responses"
+
+
+class ChatError(AIServiceError):
+    """Ошибка запроса к текстовой модели (статус != success)."""
+
+
+async def chat_completion(
+    model_id: str,
+    turns: list[dict[str, str]],
+) -> tuple[str, float]:
+    """
+    Синхронный запрос к текстовой модели Kie.ai.
+
+    turns — история диалога: [{"role": "user"|"assistant", "text": "..."}, ...].
+    Последний элемент должен быть от пользователя.
+
+    Возвращает (текст_ответа, credits_consumed).
+    """
+    api_key = settings.KIE_API_KEY.strip()
+    if not api_key:
+        raise ChatError("Не задан KIE_API_KEY в настройках сервера (.env)")
+
+    inp: list[dict[str, Any]] = []
+    for t in turns:
+        content_type = "output_text" if t["role"] == "assistant" else "input_text"
+        inp.append({
+            "role": t["role"],
+            "content": [{"type": content_type, "text": t["text"]}],
+        })
+
+    payload = {"model": model_id, "stream": False, "input": inp}
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=120) as client:
+        resp = await client.post(KIE_CHAT_URL, json=payload, headers=headers)
+        data = _parse_json(resp, "чата")
+    if data.get("status") != "completed":
+        raise ChatError(f"Kie.ai: статус чата {data.get('status') or 'неизвестен'}")
+
+    text = ""
+    for item in data.get("output") or []:
+        if item.get("type") == "message":
+            for part in item.get("content") or []:
+                if part.get("type") == "output_text":
+                    text += part.get("text") or ""
+    if not text:
+        raise ChatError("Kie.ai: пустой ответ модели")
+    return text, float(data.get("credits_consumed") or 0.0)

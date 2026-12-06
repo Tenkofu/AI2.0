@@ -267,3 +267,35 @@ class ErrorEntry(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+# ==========================================================================
+# Чат (текстовые модели, вкладка «Чат»)
+# ==========================================================================
+
+class ChatTurn(BaseModel):
+    """Одна реплика истории диалога."""
+    role: str  # 'user' | 'assistant'
+    text: str
+
+
+class ChatRequest(BaseModel):
+    """POST /api/chat — запрос к текстовой модели."""
+    model_id: str
+    turns: list[ChatTurn]  # вся история + последняя реплика пользователя
+
+
+class ChatModelResponse(BaseModel):
+    """GET /api/chat-models — текстовая модель для вкладки «Чат»."""
+    model_id: str
+    name: str
+    description: str
+    price_in: float   # $ за 1M input-токенов
+    price_out: float  # $ за 1M output-токенов
+
+
+class ChatResponse(BaseModel):
+    """Ответ модели на POST /api/chat."""
+    text: str
+    credits_used: int  # списано коинов (фактическая стоимость по Kie.ai)
+    balance: int       # баланс после списания

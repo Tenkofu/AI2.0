@@ -177,3 +177,24 @@ export interface ErrorEntry {
   error_message: string | null
   created_at: string
 }
+
+// GET /api/chat-models — текстовая модель для вкладки «Чат»
+export interface ChatModel {
+  model_id: string
+  name: string
+  description: string
+  price_in: number            // $ за 1M input-токенов
+  price_out: number           // $ за 1M output-токенов
+}
+
+// POST /api/chat
+export interface ChatTurn {
+  role: 'user' | 'assistant'
+  text: string
+}
+
+export interface ChatResponse {
+  text: string
+  credits_used: number        // фактически списанные коины (по credits_consumed Kie.ai)
+  balance: number             // баланс после списания
+}

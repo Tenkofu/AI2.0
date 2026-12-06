@@ -1,6 +1,6 @@
 /**
  * CreateTab.tsx — экран «Create» (как студия на kie.ai):
- *   - категории (фото / видео; аудио и чат — заглушки «скоро»);
+ *   - категории (фото / видео / чат; аудио — заглушка «скоро»);
  *   - сетка моделей с ценами, выбранная подсвечена;
  *   - форма: слоты фото (если модели нужны), промпт, Input-поля модели;
  *   - живая цена (пересчёт от параметров, те же правила, что на бэкенде);
@@ -11,6 +11,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { fetchAiModels, generateVideo } from '../api'
 import { haptic } from '../telegram'
+import ChatTab from './ChatTab'
 import ModelFields from './ModelFields'
 import AnimatedGradientText from './magicui/AnimatedGradientText'
 import BlurFade from './magicui/BlurFade'
@@ -26,13 +27,15 @@ interface Props {
   onSubmitted: (taskId: string) => void
   /** Всплывающее уведомление на уровне приложения */
   notify: (message: string) => void
+  /** Баланс изменился вне генерации (чат) — обновить в App */
+  onBalanceSpent: () => void
 }
 
 /** Максимальный размер одного фото — 10 МБ (как на бэкенде) */
 const MAX_PHOTO_MB = 10
 const MAX_PROMPT_LENGTH = 5000
 
-type Category = 'image' | 'video'
+type Category = 'image' | 'video' | 'chat'
 
 /** Значения формы из default полей модели */
 function defaultParams(fields: AiModel['fields']): Record<string, unknown> {
@@ -57,7 +60,7 @@ function modelIcon(m: AiModel): string {
   return m.kind === 'image' ? '🖼️' : '🎬'
 }
 
-export default function CreateTab({ credits, history, onSubmitted, notify }: Props) {
+export default function CreateTab({ credits, history, onSubmitted, notify, onBalanceSpent }: Props) {
   const [models, setModels] = useState<AiModel[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [category, setCategory] = useState<Category>('image')
@@ -107,6 +110,7 @@ export default function CreateTab({ credits, history, onSubmitted, notify }: Pro
   function switchCategory(cat: Category) {
     haptic('light')
     setCategory(cat)
+    if (cat === 'chat') return // в чате модель не выбирается
     const list = models ?? []
     const next = list.find((m) => m.model_id === modelId)
     if (!next || next.kind !== cat) {
@@ -197,13 +201,13 @@ export default function CreateTab({ credits, history, onSubmitted, notify }: Pro
         <AnimatedGradientText>Create</AnimatedGradientText>
       </h1>
 
-      {/* Категории: фото / видео; аудио и чат пока не поддерживаются бэкендом */}
+      {/* Категории: фото / видео / чат; аудио пока не поддерживается бэкендом */}
       <div className="flex rounded-xl bg-white/5 p-1">
         {([
           ['image', 'Фото', true],
           ['video', 'Видео', true],
           ['audio', 'Аудио', false],
-          ['chat', 'Чат', false],
+          ['chat', 'Чат', true],
         ] as const).map(([key, label, enabled]) => (
           <button
             key={key}
@@ -223,8 +227,13 @@ export default function CreateTab({ credits, history, onSubmitted, notify }: Pro
         ))}
       </div>
 
+      {/* Вкладка «Чат»: текстовые модели вместо генерации */}
+      {category === 'chat' && (
+        <ChatTab credits={credits} onBalanceSpent={onBalanceSpent} notify={notify} />
+      )}
+
       {/* Активная модель (с бегущим лучом по рамке — Magic UI BorderBeam) */}
-      {active && (
+      {category !== 'chat' && active && (
         <div className="relative rounded-xl bg-white/5 p-3 flex items-center gap-3">
           <BorderBeam size={40} duration={4} />
           <div className="w-10 h-10 shrink-0 rounded-lg bg-indigo-500/20 flex items-center justify-center text-xl">
@@ -243,6 +252,7 @@ export default function CreateTab({ credits, history, onSubmitted, notify }: Pro
       )}
 
       {/* Сетка моделей категории (каскадное появление — Magic UI BlurFade) */}
+      {category !== 'chat' && (
       <div className="grid grid-cols-2 gap-2">
         {categoryModels.map((m, i) => {
           const selected = m.model_id === modelId
@@ -274,9 +284,10 @@ export default function CreateTab({ credits, history, onSubmitted, notify }: Pro
           )
         })}
       </div>
+      )}
 
       {/* Форма активной модели */}
-      {active && (
+      {category !== 'chat' && active && (
         <div className="space-y-4 rounded-xl bg-white/5 p-3">
           {/* Слоты фото (если модели нужны) */}
           {photos.length > 0 && (

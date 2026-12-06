@@ -412,6 +412,7 @@ export default function App() {
           <CreateTab
             credits={credits}
             history={history}
+            onBalanceSpent={refreshMe}
             onSubmitted={(taskId) => {
               setTaskId(taskId)
               setScreen('generating')
