@@ -30,6 +30,7 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
   /** Режим: 'default' — обычный ассистент, 'psychologist' — «Собеседник/Психолог» */
   const [mode, setMode] = useState<'default' | 'psychologist'>('default')
   const bottomRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
     fetchChatModels()
@@ -54,12 +55,21 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
     setCosts({})
   }
 
+  /** Авторазмер textarea: растёт по содержимому до ~5 строк */
+  function autoResize(e: React.ChangeEvent<HTMLTextAreaElement>) {
+    setInput(e.target.value)
+    const el = e.target
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 120)}px`
+  }
+
   async function submit() {
     if (!model || !canSend) return
     const text = input.trim()
     const history = [...turns, { role: 'user' as const, text }]
     setTurns(history)
     setInput('')
+    if (inputRef.current) inputRef.current.style.height = 'auto'
     setSending(true)
     try {
       const res = await sendChat(model.model_id, history, mode)
@@ -190,10 +200,11 @@ export default function ChatTab({ credits, onBalanceSpent, notify }: Props) {
       {/* Поле ввода */}
       <div className="flex items-end gap-2">
         <textarea
+          ref={inputRef}
           rows={1}
           value={input}
           maxLength={4000}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={autoResize}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
